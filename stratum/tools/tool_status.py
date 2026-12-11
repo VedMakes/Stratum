@@ -15,6 +15,7 @@ from ..session import (
     get_session,
     get_session_by_file,
     get_session_runs,
+    get_provider_health,
     get_workflow_blockers,
     invalidate_assessments,
 )
@@ -162,6 +163,9 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
         if (freeze := get_candidate_freeze(run["model_id"])) is not None
     ]
     best_metric, best_value, best_direction = _primary_metric(best) if best else (None, None, "maximize")
+    latest_provider_health = {}
+    for check in get_provider_health():
+        latest_provider_health[check["provider"]] = check
     evaluation = (best or {}).get("evaluation") or {}
     baseline_metrics = (evaluation.get("baseline") or {}).get("metrics") or {}
     baseline_value = baseline_metrics.get(best_metric) if best_metric else None
@@ -239,5 +243,8 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
         "evaluation_uses": get_evaluation_uses(sid),
         "candidate_freezes": candidate_freezes,
         "assurance_policy_version": ASSURANCE_POLICY_VERSION,
+        "provider_health_checks": [
+            latest_provider_health[name] for name in sorted(latest_provider_health)
+        ],
         "assurance": assurance,
     })

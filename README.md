@@ -310,7 +310,8 @@ coordination, not a distributed database or high-availability deployment.
    findings and provider records are retained but cannot authorize training.
    Status and report responses annotate each finding/provider/evidence record
    with its parent assessment state so historical `executed` provider work is
-   not confused with current evidence.
+   not confused with current evidence. They also expose the latest recorded
+   provider-health checks with timestamps; these are not live health probes.
    A `ready_for_training` result authorizes only that
    dataset fingerprint and split; rejected or unlisted features are not used
    for the planned experiment. Findings remain visible and unresolved/high-risk

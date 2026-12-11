@@ -75,6 +75,11 @@ def test_mcp_assurance_plan_binds_real_source_and_preserves_unknowns(tmp_path):
     records = get_assurance_records(profile["sid"])
     assert records["findings"][0]["status"] == "blocked"
     assert get_experiment_specs(profile["sid"])[0]["dataset_fingerprint"] == result["dataset_fingerprint"]
+    from stratum.tools.tool_status import run_status
+    status = run_status(sid=profile["sid"])
+    health = status["provider_health_checks"]
+    assert {item["provider"] for item in health} == {"evidently", "mlflow", "pandera"}
+    assert all(item["checked_at"] for item in health)
 
 
 def test_assurance_plan_rejects_wrong_session_dataset_and_absent_feature(tmp_path):

@@ -522,7 +522,9 @@ def save_provider_health(health: ProviderHealth, db_path: str | Path | None = No
 
 def get_provider_health(db_path: str | Path | None = None) -> list[dict]:
     with _connect(db_path) as conn:
-        rows = conn.execute("SELECT payload FROM provider_health ORDER BY checked_at").fetchall()
+        rows = conn.execute(
+            "SELECT payload FROM provider_health ORDER BY checked_at, rowid"
+        ).fetchall()
     return [json.loads(row["payload"]) for row in rows]
 
 
