@@ -80,5 +80,6 @@ def run_report(sid: str | None = None, file: str | None = None) -> dict:
         "diagnostics": diagnostics,
         "evaluation_uses": status.get("evaluation_uses", []),
         "candidate_freezes": status.get("candidate_freezes", []),
+        "assurance": status.get("assurance", {}),
         "recommended_next_actions": recommended_next_actions,
     })

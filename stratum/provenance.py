@@ -113,17 +113,35 @@ def verify_run_artifact(run: dict) -> dict:
         or not record.get("sha256")
     ):
         return {"error": "Model artifact has no verifiable provenance. Retrain it before loading."}
+    local_error = None
+    resolved = None
     try:
         resolved = path.resolve(strict=True)
         if not resolved.is_file():
-            return {"error": "Recorded model artifact is not a regular file."}
-        if str(resolved) != record.get("path"):
-            return {"error": "Model artifact path differs from its provenance record."}
-        actual_digest = file_sha256(resolved)
-    except OSError as exc:
-        return {"error": f"Unable to verify model artifact: {exc}"}
-    if not hmac.compare_digest(actual_digest, str(record["sha256"]).lower()):
-        return {"error": "Model artifact checksum mismatch; refusing to deserialize it."}
+            local_error = "Recorded model artifact is not a regular file."
+        elif str(resolved) != record.get("path"):
+            local_error = "Model artifact path differs from its provenance record."
+        elif not hmac.compare_digest(file_sha256(resolved), str(record["sha256"]).lower()):
+            local_error = "Model artifact checksum mismatch; refusing to deserialize it."
+    except OSError:
+        local_error = "Recorded model artifact is unavailable locally."
+
+    recovered = False
+    if local_error:
+        tracking = run.get("tracking") or {}
+        if tracking.get("status") != "executed":
+            return {"error": local_error}
+        from .integrations.mlflow_tracking import MLflowTrackingProvider
+
+        external = MLflowTrackingProvider().download_model_artifact(tracking)
+        if external.get("status") != "executed":
+            return {"error": local_error}
+        resolved = Path(external["path"]).resolve()
+        if not resolved.is_file() or not hmac.compare_digest(
+            file_sha256(resolved), str(record["sha256"]).lower()
+        ):
+            return {"error": "Recovered MLflow model artifact failed its provenance checksum."}
+        recovered = True
 
     current = environment_snapshot()
     saved = provenance.get("environment") or {}
@@ -133,11 +151,13 @@ def verify_run_artifact(run: dict) -> dict:
         if saved_version and current["packages"].get(name) and saved_version != current["packages"].get(name)
     ]
     warnings = list(package_warnings)
+    if recovered:
+        warnings.append("Verified model artifact was recovered from its recorded MLflow run.")
     if saved.get("python") and saved["python"].split(".")[:2] != current["python"].split(".")[:2]:
         warnings.append(
             f"Python version differs from the training environment ({saved['python']} vs {current['python']})."
         )
-    return {"warnings": warnings}
+    return {"warnings": warnings, "artifact_path": str(resolved)}
 
 
 def build_run_provenance(

@@ -55,7 +55,9 @@ python -m pip install -e .
 ```
 
 The `stratum` extra installs the MCP adapter; the command-line workflow uses
-the core dependencies. Optional model and analysis integrations are separate:
+the core dependencies. Optional model and analysis integrations are separate.
+The `assurance` extra installs the recommended MLflow and Pandera providers;
+it does not start a network server.
 
 ```bash
 python -m pip install -e ".[catboost]"       # or .[lightgbm], .[xgboost]
@@ -63,6 +65,7 @@ python -m pip install -e ".[boosters]"       # all three optional boosters
 python -m pip install -e ".[smote]"
 python -m pip install -e ".[visualization]"
 python -m pip install -e ".[stratum,llm-openai]"  # MCP plus OpenAI-backed tools
+python -m pip install -e ".[stratum,assurance]"   # MCP plus MLflow and Pandera
 ```
 
 The built-in `auto` model selection only uses models available in the current
@@ -287,7 +290,12 @@ SQLite; on POSIX systems, the database file is restricted to the current OS user
    rejected, or unknown from evidence rather than assumption. Then call
    `stratum_assurance_assess` with the persisted split ID. It executes the
    contract, label-quality, leakage, split-contamination, provenance, and
-   blocking-decision checks. A `ready_for_training` result authorizes only that
+   blocking-decision checks. The `assurance` extra adds Pandera-backed
+   structural validation; without it the provider check is explicitly recorded
+   as `not_installed`/`not_assessed`, while the separate native contract check
+   still reports its own result. `stratum_status` and `stratum_report` include
+   assessments, findings, evidence references, and provider execution state.
+   A `ready_for_training` result authorizes only that
    dataset fingerprint and split; rejected or unlisted features are not used
    for the planned experiment. Findings remain visible and unresolved/high-risk
    conditions block training. This is a pre-training assessment, not a claim
@@ -313,6 +321,18 @@ SQLite; on POSIX systems, the database file is restricted to the current OS user
    Training defaults to accuracy for classification and RMSE for regression;
    pass `metric` and optionally `metric_direction` to state another tuning
    objective. The chosen objective is saved separately from holdout metrics.
+   With the `assurance` extra installed, new runs are logged to a local MLflow
+   SQLite store and local artifact directory by default, while Stratum retains
+   the existing local run/artifact path for compatibility. Without MLflow,
+   training continues locally and records `not_installed`. Setting
+   `STRATUM_MLFLOW_TRACKING_URI` opts into a configured tracking backend;
+   `STRATUM_MLFLOW_ARTIFACT_ROOT` can select its artifact root. A remote URI
+   receives the model artifact plus run metadata, so review that destination's
+   data/privacy policy before configuring it. `stratum_status` and
+   `stratum_report` expose the MLflow run and artifact references. If the local
+   model file is missing or fails its hash check, Stratum can recover the
+   recorded MLflow artifact only after its bytes match the saved provenance
+   hash.
    For a final evaluation claim, freeze the selected artifact with
    `stratum_freeze_candidate`, then call `stratum_validate` with
    `purpose="final"` on a separate, previously unused labeled dataset. Stratum

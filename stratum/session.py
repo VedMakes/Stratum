@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS runs (
     dataset_path TEXT, target_col TEXT, feature_names TEXT,
     feature_dtypes TEXT, preprocessing TEXT, metric_direction TEXT,
     artifact_path TEXT, training_policy TEXT, split_metadata TEXT, evaluation TEXT,
-    provenance TEXT
+    provenance TEXT, tracking TEXT
 );"""
 CREATE_ARTIFACTS = """
 CREATE TABLE IF NOT EXISTS artifacts (
@@ -113,6 +113,7 @@ RUN_COLUMNS = {
     "split_metadata": "TEXT",
     "evaluation": "TEXT",
     "provenance": "TEXT",
+    "tracking": "TEXT",
 }
 UNSAFE_DECISION_ANSWERS = {"unknown", "deferred", "reject", "rejected"}
 
@@ -392,11 +393,19 @@ def save_provider_execution(sid: str, execution: ProviderExecution, db_path: str
     payload = _record_payload(execution, ProviderExecution)
     with _connect(db_path) as conn:
         assessment = conn.execute(
-            "SELECT experiment_id, spec_version, sid FROM assurance_assessments WHERE assessment_id=?",
+            "SELECT experiment_id, spec_version, sid, payload FROM assurance_assessments WHERE assessment_id=?",
             (execution.assessment_id,),
         ).fetchone()
-        if not assessment or tuple(assessment) != (execution.experiment_id, execution.spec_version, sid):
+        if not assessment or (
+            assessment["experiment_id"], assessment["spec_version"], assessment["sid"]
+        ) != (execution.experiment_id, execution.spec_version, sid):
             raise ValueError("Provider execution must reference a matching saved assessment scope")
+        assessment_payload = json.loads(assessment["payload"])
+        if (
+            execution.scope.get("data_fingerprint") != assessment_payload.get("data_fingerprint")
+            or execution.scope.get("split_id") != assessment_payload.get("split_id")
+        ):
+            raise ValueError("Provider execution data and split scope must match its assessment")
         conn.execute(
             "INSERT INTO provider_executions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (execution.execution_id, execution.assessment_id, execution.experiment_id,
@@ -569,11 +578,13 @@ def save_run(
         "split_metadata": metadata.get("split_metadata", {}),
         "evaluation": metadata.get("evaluation", {}),
         "provenance": metadata.get("provenance", {}),
+        "tracking": metadata.get("tracking"),
     }
     json_fields = {
         "best_params", "metrics", "top_features", "optuna_top5", "feature_names",
         "feature_dtypes", "preprocessing", "training_policy", "split_metadata", "evaluation",
         "provenance",
+        "tracking",
     }
     values = [json.dumps(json_safe(payload[k])) if k in json_fields else payload[k] for k in payload]
     with _connect(db_path) as conn:
@@ -591,6 +602,7 @@ def _decode_run(row: sqlite3.Row | None) -> dict | None:
         "best_params", "metrics", "top_features", "optuna_top5", "feature_names",
         "feature_dtypes", "preprocessing", "training_policy", "split_metadata", "evaluation",
         "provenance",
+        "tracking",
     ):
         try:
             result[key] = json.loads(result.get(key) or "null")

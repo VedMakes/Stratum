@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 
 import joblib
 import numpy as np
@@ -124,6 +125,7 @@ def test_agent_workflow_and_direct_guardrail_bypasses(tmp_path, monkeypatch):
         "split_id": split["split_id"],
     })
     assert "error" not in trained
+    assert trained["tracking"]["status"] in {"executed", "not_installed"}
     assert train_calls[0]["rows"] == split["train_rows"]
     model_id = trained["model_id"]
     validation = call("stratum_validate", {
@@ -193,9 +195,26 @@ def test_agent_workflow_and_direct_guardrail_bypasses(tmp_path, monkeypatch):
     assert report["question_history"][0]["actor"] == "user"
     assert {"validation", "segment_analysis", "export_script"} <= set(report["diagnostics"])
     assert status["runs"][0]["split_id"] == split["split_id"]
+    assert status["runs"][0]["tracking"]["run_id"] == trained["tracking"]["run_id"]
     assert status["runs"][0]["baseline_comparison"]["metric"] == "accuracy"
     assert status["blocking_decisions"] == []
     assert status["recent_journal"]
+
+    if trained["tracking"]["status"] == "executed":
+        local_model = Path(trained["model_path"])
+        original_model = local_model.read_bytes()
+        local_model.unlink()
+        try:
+            recovered = call("stratum_validate", {
+                "model_id": model_id, "file": str(data_path), "sid": sid,
+            })
+        finally:
+            local_model.write_bytes(original_model)
+        assert "error" not in recovered
+        assert any(
+            "recovered from its recorded MLflow run" in warning
+            for warning in recovered["warnings"]
+        )
 
 
 def test_association_is_available_through_mcp_dispatch(tmp_path):

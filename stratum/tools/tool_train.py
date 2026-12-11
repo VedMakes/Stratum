@@ -14,6 +14,7 @@ from ..common import load_csv, stratum_home
 from ..core import core_policy, core_train
 from ..data.contracts import build_data_contract
 from ..data.splitter import file_sha256, frame_fingerprint, rowset_fingerprint
+from ..integrations.mlflow_tracking import MLflowTrackingProvider
 from .eval_common import (
     calibration_bins,
     evaluation_warnings,
@@ -520,6 +521,44 @@ def run_train(
         },
         "provenance": provenance,
     }
+    assurance_tags = (training_policy.get("assurance") or {})
+    tracking = MLflowTrackingProvider().log_run(
+        model_id=model_id, model_path=str(artifact_path), metrics=metrics,
+        parameters={
+            "model_name": selected_model, "task": selected_task,
+            "selection_metric": selection_metric,
+            "metric_direction": selection_direction,
+            **(result.best_params or {}),
+        },
+        tags={
+            "stratum_sid": sid,
+            "stratum_experiment_id": assurance_tags.get("experiment_id", ""),
+            "stratum_spec_version": assurance_tags.get("spec_version", ""),
+            "stratum_assessment_id": assurance_tags.get("assessment_id", ""),
+        },
+        manifest={
+            "stratum_model_id": model_id,
+            "sid": sid,
+            "experiment_id": assurance_tags.get("experiment_id"),
+            "spec_version": assurance_tags.get("spec_version"),
+            "assessment_id": assurance_tags.get("assessment_id"),
+            "model_name": selected_model,
+            "task": selected_task,
+            "target_column": target,
+            "feature_names": feature_columns,
+            "feature_dtypes": metadata["feature_dtypes"],
+            "dataset_sha256": (provenance.get("dataset") or {}).get("sha256"),
+            "artifact_sha256": (provenance.get("artifact") or {}).get("sha256"),
+            "split": {
+                "id": split_metadata.get("split_id"),
+                "strategy": split_metadata.get("strategy"),
+                "train_fingerprint": split_metadata.get("train_row_fingerprint"),
+                "test_fingerprint": split_metadata.get("test_row_fingerprint"),
+            },
+            "selection": training_policy.get("selection"),
+        },
+    )
+    metadata["tracking"] = tracking
     save_run(sid, model_id, result, metrics, metadata=metadata)
     best = top5[0] if top5 else None
     optuna_summary = (
@@ -534,4 +573,5 @@ def run_train(
         "split_metadata": split_metadata,
         "evaluation": evaluation,
         "provenance": provenance,
+        "tracking": tracking,
     }

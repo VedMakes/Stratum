@@ -8,13 +8,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 import uuid
 
-from ..assurance import AssuranceAssessment, EvidenceRef, ExperimentSpec, Finding
+from ..assurance import (
+    AssuranceAssessment, EvidenceRef, ExperimentSpec, Finding, ProviderExecution,
+)
 from ..data.contracts import build_data_contract, compare_to_contract
 from ..data.splitter import file_sha256
+from ..integrations.pandera_data import PanderaDataContractProvider
 from ..session import (
     finalize_assessment, get_experiment_specs, get_session, get_workflow_blockers,
     save_artifact, save_assessment, save_evidence_ref, save_experiment_spec, save_finding,
-    save_provider_health,
+    save_provider_execution, save_provider_health,
 )
 from ..common import json_safe, load_csv, stratum_home
 
@@ -295,12 +298,29 @@ def run_assurance_assess(
 
     contract = build_data_contract(selected_train, target=target)
     contract_result = compare_to_contract(contract, selected_test, target=target, prediction_data=False)
-    checks = {"provenance": provenance_result, "data_contract": contract_result}
+    pandera_started_at = datetime.now(timezone.utc).isoformat()
+    pandera_result = PanderaDataContractProvider().validate(contract, selected_test)
+    pandera_completed_at = datetime.now(timezone.utc).isoformat()
+    checks = {
+        "provenance": provenance_result,
+        "data_contract": contract_result,
+        "pandera_data_contract": pandera_result,
+    }
     for item in contract_result["issues"]:
         issues.append({
             "check": "data_contract", "severity": "high" if item["severity"] == "blocker" else "medium",
             "type": item["issue_type"], "message": item["message"], "column": item.get("column"),
             "details": item,
+        })
+    for item in pandera_result.get("issues", []):
+        issues.append({
+            "check": "pandera_data_contract", "severity": "medium",
+            "type": "pandera_schema_mismatch",
+            "message": (
+                f"Pandera found {item['failure_count']} structural mismatch(es) "
+                f"for {item['column']} ({item['check']})."
+            ),
+            "column": item.get("column"), "details": item,
         })
 
     checks["label_quality"] = label_result
@@ -364,6 +384,7 @@ def run_assurance_assess(
     )
 
     evidence_ids = {}
+    evidence_by_name = {}
     evidence_records = []
     for name, result in checks.items():
         evidence = _save_check_evidence(
@@ -371,8 +392,27 @@ def run_assurance_assess(
         )
         save_evidence_ref(sid, evidence)
         evidence_ids[name] = evidence.evidence_id
+        evidence_by_name[name] = evidence
         evidence_records.append(evidence.__dict__)
     save_assessment(assessment)
+
+    config_digest = hashlib.sha256(
+        json.dumps(contract, sort_keys=True, separators=(",", ":"), default=str).encode()
+    ).hexdigest()
+    provider_execution = ProviderExecution(
+        execution_id=f"provider_{uuid.uuid4().hex[:12]}",
+        assessment_id=assessment_id, experiment_id=experiment_id,
+        spec_version=spec["version"], provider="pandera",
+        provider_version=pandera_result.get("provider_version"), capability="data_contract",
+        status=pandera_result["status"], config_digest=config_digest,
+        started_at=pandera_started_at, completed_at=pandera_completed_at,
+        external_execution_id=None,
+        artifact_uri=evidence_by_name["pandera_data_contract"].uri,
+        error=(pandera_result.get("error") or pandera_result.get("detail"))
+        if pandera_result["status"] in {"failed", "misconfigured"} else None,
+        scope={"data_fingerprint": actual_fingerprint, "split_id": split_id},
+    )
+    save_provider_execution(sid, provider_execution)
 
     findings = []
     for item in issues:
@@ -393,6 +433,37 @@ def run_assurance_assess(
         )
         save_finding(sid, finding)
         findings.append(finding.__dict__)
+    if pandera_result["finding_status"] == "not_assessed":
+        finding = Finding(
+            finding_id=f"finding_{uuid.uuid4().hex[:12]}",
+            rule_id="PANDERA_DATA_CONTRACT_NOT_ASSESSED", rule_version="1.0.0",
+            assessment_id=assessment_id, experiment_id=experiment_id,
+            spec_version=spec["version"], stage="data_contract", status="not_assessed",
+            severity="info", title="Pandera structural validation was not assessed",
+            observation=(pandera_result.get("detail") or pandera_result.get("error")
+                         or f"Provider status: {pandera_result['status']}"),
+            why_it_matters="The optional provider contributes structural-schema evidence only; its absence is not a passing check.",
+            required_action="Review the provider status. Native Stratum contract checks were run separately.",
+            evidence_refs=[evidence_ids["pandera_data_contract"]],
+            scope={"split_id": split_id, "dataset_fingerprint": actual_fingerprint},
+        )
+        save_finding(sid, finding)
+        findings.append(finding.__dict__)
+    elif pandera_result["finding_status"] == "pass":
+        finding = Finding(
+            finding_id=f"finding_{uuid.uuid4().hex[:12]}",
+            rule_id="PANDERA_DATA_CONTRACT_VALID", rule_version="1.0.0",
+            assessment_id=assessment_id, experiment_id=experiment_id,
+            spec_version=spec["version"], stage="data_contract", status="pass",
+            severity="info", title="Pandera structural contract matched",
+            observation="Required features and observed dtypes in the split were accepted by the Pandera schema.",
+            why_it_matters="Structural compatibility reduces the risk of accidental schema mismatch between partitions.",
+            required_action="No structural action is indicated by this check; domain meaning and validity remain separate.",
+            evidence_refs=[evidence_ids["pandera_data_contract"]],
+            scope={"split_id": split_id, "dataset_fingerprint": actual_fingerprint},
+        )
+        save_finding(sid, finding)
+        findings.append(finding.__dict__)
     final_status = "blocked" if blocked else "ready_for_training"
     finalize_assessment(sid, assessment_id, final_status)
 
@@ -402,6 +473,7 @@ def run_assurance_assess(
         "dataset_fingerprint": actual_fingerprint, "split_id": split_id,
         "checks": checks, "findings": findings,
         "evidence": evidence_records,
+        "provider_executions": [provider_execution.__dict__],
         "excluded_features": rejected,
         "training_features": [name for name in confirmed if name in train.columns],
         "note": "This is a pre-training assessment; model evaluation is produced by stratum_train after authorization.",

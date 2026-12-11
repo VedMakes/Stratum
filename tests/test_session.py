@@ -117,7 +117,7 @@ def test_assurance_records_validate_scope_and_roundtrip_without_replacing_legacy
     assessment = AssuranceAssessment(
         assessment_id="assess_1", experiment_id=spec.experiment_id, spec_version=1,
         sid=sid, mode="assurance", status="planned", data_fingerprint=spec.dataset_fingerprint,
-        policy_version="1.0.0", created_at="2026-01-01T00:00:00Z",
+        policy_version="1.0.0", created_at="2026-01-01T00:00:00Z", split_id="split_1",
     )
     save_assessment(assessment)
     evidence = EvidenceRef(
@@ -139,6 +139,7 @@ def test_assurance_records_validate_scope_and_roundtrip_without_replacing_legacy
         spec_version=1, provider="pandera", provider_version=None, capability="data_contract",
         status="not_installed", config_digest=None, started_at="2026-01-01T00:00:00Z",
         completed_at=None, external_execution_id=None, artifact_uri=None, error=None,
+        scope={"data_fingerprint": spec.dataset_fingerprint, "split_id": "split_1"},
     )
     save_provider_execution(sid, execution)
 

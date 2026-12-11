@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from typing import Any
 
 
@@ -147,6 +147,7 @@ class ProviderExecution:
     artifact_uri: str | None
     error: str | None
     schema_version: int = 1
+    scope: dict[str, Any] = field(default_factory=dict)
 
     def validate(self) -> None:
         _positive_version(self.schema_version)
@@ -160,6 +161,10 @@ class ProviderExecution:
             raise ValueError("executed provider work requires completed_at")
         if self.status in {"failed", "misconfigured"} and not self.error:
             raise ValueError(f"{self.status} provider work requires an error description")
+        if not isinstance(self.scope, dict) or not self.scope:
+            raise ValueError("provider execution requires a non-empty scope")
+        for name in ("data_fingerprint", "split_id"):
+            _required(self.scope.get(name), f"scope.{name}")
 
 
 @dataclass(frozen=True)

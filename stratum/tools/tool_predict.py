@@ -64,7 +64,7 @@ def run_predict(
         return {"error": f"Input CSV is missing required feature columns: {missing}"}
 
     try:
-        estimator = joblib.load(run["artifact_path"])
+        estimator = joblib.load(integrity["artifact_path"])
         X = df[features].copy()
         predictions = np.asarray(estimator.predict(X))
         confidence = _confidence(estimator, X, predictions)

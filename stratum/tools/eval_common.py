@@ -39,7 +39,7 @@ def load_run_model(model_id: str, sid: str | None = None) -> tuple[dict | None, 
         return None, None, {"error": integrity["error"]}
     try:
         run["integrity_warnings"] = integrity["warnings"]
-        return run, joblib.load(run["artifact_path"]), None
+        return run, joblib.load(integrity["artifact_path"]), None
     except Exception as exc:
         return None, None, {"error": f"Unable to load model artifact: {type(exc).__name__}: {exc}"}
 

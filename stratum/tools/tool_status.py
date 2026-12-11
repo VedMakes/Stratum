@@ -5,6 +5,7 @@ from pathlib import Path
 from ..common import json_safe
 from ..session import (
     get_artifacts,
+    get_assurance_records,
     get_decisions,
     get_candidate_freeze,
     get_evaluation_uses,
@@ -181,6 +182,7 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
             "operational": (run.get("evaluation") or {}).get("operational"),
             "provenance": run.get("provenance") or {},
             "metrics": run.get("metrics") or {},
+            "tracking": run.get("tracking"),
             "top_features": run.get("top_features") or [],
             "decision_tree_summary": run.get("decision_tree_summary") or "",
             "preprocessing": run.get("preprocessing") or {},
@@ -217,4 +219,5 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
         "artifacts": artifacts,
         "evaluation_uses": get_evaluation_uses(sid),
         "candidate_freezes": candidate_freezes,
+        "assurance": get_assurance_records(sid),
     })

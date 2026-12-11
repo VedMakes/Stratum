@@ -136,8 +136,12 @@ def test_assurance_assess_executes_checks_and_binds_approval_to_split(tmp_path):
     assert result["assessment_status"] == "ready_for_training"
     assert result["split_id"] == split["split_id"]
     assert set(result["checks"]) == {
-        "provenance", "data_contract", "label_quality", "leakage",
+        "provenance", "data_contract", "pandera_data_contract", "label_quality", "leakage",
         "split_contamination", "domain_decisions",
+    }
+    assert result["checks"]["pandera_data_contract"]["status"] in {"executed", "not_installed"}
+    assert result["provider_executions"][0]["scope"] == {
+        "data_fingerprint": result["dataset_fingerprint"], "split_id": split["split_id"],
     }
     assert result["training_features"] == ["feature", "retained"]
     assert result["excluded_features"] == ["excluded"]
@@ -145,6 +149,14 @@ def test_assurance_assess_executes_checks_and_binds_approval_to_split(tmp_path):
     assert records["assessments"][-1]["split_id"] == split["split_id"]
     assert records["assessments"][-1]["status"] == "ready_for_training"
     assert len(records["evidence"]) >= len(result["checks"])
+    assert records["provider_executions"][-1]["scope"] == result["provider_executions"][0]["scope"]
+    status = asyncio.run(dispatch_tool("stratum_status", {"sid": profile["sid"]}))
+    report = asyncio.run(dispatch_tool("stratum_report", {"sid": profile["sid"]}))
+    assert (
+        status["assurance"]["provider_executions"][-1]["status"]
+        == result["checks"]["pandera_data_contract"]["status"]
+    )
+    assert report["assurance"]["assessments"][-1]["assessment_id"] == result["assessment_id"]
     evidence_path = Path(urlparse(records["evidence"][0]["uri"]).path)
     assert evidence_path.is_file()
     assert hashlib.sha256(evidence_path.read_bytes()).hexdigest() == records["evidence"][0]["sha256"]
