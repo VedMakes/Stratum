@@ -138,6 +138,20 @@ def test_temporal_gap_rows_are_excluded_between_partitions(tmp_path):
     assert result["parameters"]["gap_rows"] == 2
 
 
+def test_temporal_split_warns_when_holdout_lacks_target_values(tmp_path):
+    df = pd.DataFrame({
+        "when": pd.date_range("2025-01-01", periods=20).astype(str),
+        "feature": range(20),
+        "target": [0] * 10 + [1] * 10,
+    })
+    path = tmp_path / "temporal_missing_class.csv"
+    df.to_csv(path, index=False)
+
+    result = run_split(str(path), "target", mode="temporal", time_col="when")
+
+    assert "Test split is missing target value(s): ['0']." in result["warnings"]
+
+
 def test_stratified_split_warns_on_disguised_datetime(binary_csv, tmp_path):
     df = pd.read_csv(binary_csv)
     df["event"] = pd.date_range("2025-01-01", periods=len(df)).astype(str)

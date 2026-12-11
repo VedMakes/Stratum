@@ -136,7 +136,6 @@ def run_split(
         train, test = df.iloc[train_idx].copy(), df.iloc[test_idx].copy()
         excluded_feature = group_col
         parameters.update({"group_col": group_col, "group_feature_excluded": True})
-        warnings.extend(_warn_on_missing_classes(df, train, test, target))
     elif mode == "predefined":
         if not split_col or split_col not in df:
             return {"error": "predefined mode requires a valid split_col"}
@@ -170,7 +169,6 @@ def run_split(
             "test_value": str(test_value),
             "overlapping_rows": overlap_count,
         })
-        warnings.extend(_warn_on_missing_classes(df, train, test, target))
     else:
         stratify = None
         if mode == "stratified":
@@ -195,6 +193,7 @@ def run_split(
             if datetime_cols:
                 warnings.append(f"Datetime column '{datetime_cols[0]}' found. Consider mode='temporal'.")
 
+    warnings.extend(_warn_on_missing_classes(df, train, test, target))
     if len(test) < 10:
         warnings.append(
             f"Test set has only {len(test)} rows. "
