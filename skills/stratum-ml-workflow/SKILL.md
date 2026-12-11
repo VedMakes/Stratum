@@ -61,12 +61,28 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
 
 ## Split And Train
 
+- Do not force every question through assurance mode. For a quick description,
+  association, or exploratory model, use the relevant bounded tool and state
+  its limitations. When the user asks for a governed or assurance-oriented
+  modeling workflow, use Stratum's planner instead of manually calling
+  provider APIs.
+- For assurance-oriented modeling, call `stratum_assurance_plan` after the
+  target, row unit, prediction time, objective, task, feature-availability
+  states, split policy, and metric are explicit. Reuse the profiled `sid`; do
+  not invent domain facts. Keep unknown feature availability unknown and
+  surface planned provider capabilities that are unavailable or unassessed.
 - Choose a split compatible with the declared prediction task: consider
   stratification for classification, group separation for repeated entities,
   and temporal ordering for future prediction. Ask if structure is unclear.
 - Call `stratum_split` and retain both returned `sid` and `split_id`. Pass both
   to `stratum_train` so training uses the persisted partition. Never imply that
   a random split is valid merely because the tool can create one.
+- If an assurance plan exists, call `stratum_assurance_assess` against its
+  exact dataset and saved `split_id` before training. Reuse the returned
+  `experiment_id` when a session has multiple plans. Train only when the
+  assessment says `ready_for_training`, and pass its matching IDs and split to
+  `stratum_train`; blocked, failed, stale, or not-assessed provider checks are
+  not passes. Let Stratum's adapters own provider interactions.
 - Discuss training results against the saved featureless baseline, evaluation
   warnings, sample support, and the selected metric. A small holdout or one
   score is not evidence of reliable generalization.
