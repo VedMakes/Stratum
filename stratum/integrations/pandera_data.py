@@ -7,53 +7,6 @@ from importlib.metadata import PackageNotFoundError, version
 import pandas as pd
 
 
-def pandera_runtime_identity() -> dict:
-    try:
-        provider_version = version("pandera")
-    except PackageNotFoundError:
-        provider_version = None
-
-    if provider_version is None:
-        api_status = "not_installed"
-    else:
-        try:
-            module = import_module("pandera.pandas")
-            if not hasattr(module, "DataFrameSchema") or not hasattr(module, "Column"):
-                api_status = "unsupported"
-            else:
-                api_status = "available"
-        except (ImportError, AttributeError):
-            api_status = "unsupported"
-        except Exception:
-            api_status = "unavailable"
-
-    try:
-        pandas_version = version("pandas")
-    except PackageNotFoundError:
-        pandas_version = None
-    return {
-        "pandera_version": provider_version,
-        "pandera_api_status": api_status,
-        "pandas_version": pandas_version,
-    }
-
-
-def pandera_runtime_mismatches(executions: list[dict], assessment_id: str) -> list[dict]:
-    current_runtime = pandera_runtime_identity()
-    mismatches = []
-    for execution in executions:
-        if execution.get("assessment_id") != assessment_id or execution.get("provider") != "pandera":
-            continue
-        recorded_runtime = (execution.get("scope") or {}).get("provider_runtime")
-        if recorded_runtime and recorded_runtime != current_runtime:
-            mismatches.append({
-                "provider": "pandera",
-                "recorded_runtime": recorded_runtime,
-                "current_runtime": current_runtime,
-            })
-    return mismatches
-
-
 class PanderaDataContractProvider:
     name = "pandera"
     capability = "data_contract"

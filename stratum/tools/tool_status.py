@@ -6,7 +6,7 @@ from ..assurance import ASSURANCE_POLICY_VERSION
 from ..common import json_safe
 from ..data.splitter import file_sha256
 from ..integrations import PROVIDER_CAPABILITIES
-from ..integrations.pandera_data import pandera_runtime_mismatches
+from ..assurance_runtime import assessment_runtime_mismatches
 from ..session import (
     get_artifacts,
     get_assurance_records,
@@ -201,16 +201,19 @@ def _refresh_assessment_freshness(sid: str, dataset_path: str, records: dict) ->
             invalidated = []
 
         provider_mismatches = (
-            pandera_runtime_mismatches(
+            assessment_runtime_mismatches(
                 records.get("provider_executions", []), assessment["assessment_id"]
             )
             if assessment.get("status") == "ready_for_training" else []
         )
         if provider_mismatches:
-            reason = "The Pandera or pandas runtime differs from the environment recorded during assessment; rerun the assessment."
+            reason = (
+                "The assessment runtime differs from the environment recorded during assessment; "
+                "rerun the assessment."
+            )
             provider_invalidations = invalidate_assessments(
                 sid,
-                trigger="provider_compatibility_changed",
+                trigger="assessment_runtime_changed",
                 reason=reason,
                 experiment_id=assessment["experiment_id"],
                 split_id=assessment.get("split_id"),

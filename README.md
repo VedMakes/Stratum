@@ -338,10 +338,11 @@ coordination, not a distributed database or high-availability deployment.
    modified/missing saved split or changed assurance policy version makes
    affected assessments stale; historical
    findings and provider records are retained but cannot authorize training.
-   Before assurance-mode training, Stratum also compares the recorded Pandera
-   API/version and pandas version with the current runtime; a change stales the
-   assessment and requires reassessment. This compatibility rule is part of
-   assurance policy version `1.1.0`; older assessments are invalidated.
+   Before assurance-mode training, Stratum compares the recorded Python,
+   platform, NumPy, pandas, SciPy, and Pandera API/version identity with the
+   current runtime; a change stales the assessment and requires reassessment.
+   This runtime invalidation rule is part of assurance policy version `1.2.0`;
+   older assessments are invalidated.
    `stratum_status` also checks the session source fingerprint and saved split
    checksums and returns `source_freshness`; missing or changed inputs stale
    affected planned/approved assessments before training is attempted.

@@ -15,9 +15,10 @@ from ..assurance import (
     ASSURANCE_POLICY_VERSION, AssuranceAssessment, EvidenceRef, ExperimentSpec,
     Finding, ProviderExecution,
 )
+from ..assurance_runtime import assessment_runtime_identity, missing_required_distributions
 from ..data.contracts import build_data_contract, compare_to_contract
 from ..data.splitter import file_sha256
-from ..integrations.pandera_data import PanderaDataContractProvider, pandera_runtime_identity
+from ..integrations.pandera_data import PanderaDataContractProvider
 from ..integrations import PROVIDER_CAPABILITIES
 from ..session import (
     finalize_assessment, get_experiment_specs, get_session, get_workflow_blockers,
@@ -478,6 +479,21 @@ def run_assurance_assess(
     else:
         checks["domain_decisions"] = {"status": "pass", "blocking_decisions": []}
 
+    assessment_runtime = assessment_runtime_identity()
+    missing_runtime_packages = missing_required_distributions(assessment_runtime)
+    checks["assessment_runtime"] = {
+        "status": "not_assessed" if missing_runtime_packages else "verified",
+        "identity": assessment_runtime,
+        "missing_required_distributions": missing_runtime_packages,
+    }
+    if missing_runtime_packages:
+        issues.append({
+            "check": "assessment_runtime", "severity": "high",
+            "type": "assessment_runtime_unavailable",
+            "message": "Could not record versions for all required assessment libraries.",
+            "details": {"missing_distributions": missing_runtime_packages},
+        })
+
     assessment_id = f"assess_{uuid.uuid4().hex[:12]}"
     created_at = datetime.now(timezone.utc).isoformat()
     blocked = any(item["severity"] in {"critical", "high", "blocker"} for item in issues)
@@ -519,7 +535,7 @@ def run_assurance_assess(
         scope={
             "data_fingerprint": actual_fingerprint,
             "split_id": split_id,
-            "provider_runtime": pandera_runtime_identity(),
+            "assessment_runtime": assessment_runtime,
         },
     )
     save_provider_execution(sid, provider_execution)

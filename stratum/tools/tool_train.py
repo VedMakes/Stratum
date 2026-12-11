@@ -15,7 +15,7 @@ from ..core import core_policy, core_train
 from ..data.contracts import build_data_contract
 from ..data.splitter import file_sha256, frame_fingerprint, rowset_fingerprint
 from ..integrations.mlflow_tracking import MLflowTrackingProvider
-from ..integrations.pandera_data import pandera_runtime_mismatches
+from ..assurance_runtime import assessment_runtime_mismatches
 from .eval_common import (
     calibration_bins,
     evaluation_warnings,
@@ -289,24 +289,27 @@ def run_train(
                 "recommended_action": "reassess_dataset",
                 "invalidated_assessments": [item["assessment_id"] for item in invalidated_assessments],
             }
-        if current_assessment:
-            provider_mismatches = pandera_runtime_mismatches(
+        if current_assessment and current_assessment.get("status") == "ready_for_training":
+            provider_mismatches = assessment_runtime_mismatches(
                 records.get("provider_executions", []), current_assessment["assessment_id"]
             )
             if provider_mismatches:
                 invalidated = invalidate_assessments(
                     sid,
-                    trigger="provider_compatibility_changed",
-                    reason="The Pandera or pandas runtime differs from the environment recorded during assessment; rerun the assessment.",
+                    trigger="assessment_runtime_changed",
+                    reason=(
+                        "The assessment runtime differs from the environment recorded during assessment; "
+                        "rerun the assessment."
+                    ),
                     experiment_id=latest_spec["experiment_id"],
                     split_id=current_assessment.get("split_id"),
                 )
                 return {
-                    "error": "Training is blocked because assessment provider compatibility changed.",
+                    "error": "Training is blocked because the assessment runtime changed.",
                     "sid": sid,
                     "assessment_status": "stale",
                     "recommended_action": "rerun_assurance_assessment",
-                    "provider_compatibility_changes": provider_mismatches,
+                    "assessment_runtime_changes": provider_mismatches,
                     "invalidated_assessments": [item["assessment_id"] for item in invalidated],
                 }
         if (
