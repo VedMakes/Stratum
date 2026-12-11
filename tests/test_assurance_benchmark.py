@@ -6,7 +6,7 @@ import pytest
 
 from benchmarks.assurance.catalog import SCENARIOS, oracle_catalog
 from benchmarks.assurance.fixtures import generate_bundle
-from benchmarks.assurance.runner import validate_observation, write_result
+from benchmarks.assurance.runner import run_native_baseline, validate_observation, write_result
 
 
 def test_bundle_is_deterministic_and_keeps_oracle_separate(tmp_path):
@@ -74,3 +74,21 @@ def test_observation_requires_explicit_provider_state_and_claims(tmp_path):
         validate_observation({**observation, "provider_status": "pass"})
     with pytest.raises(ValueError, match="findings and claims"):
         validate_observation({k: v for k, v in observation.items() if k != "claims"})
+
+
+def test_native_condition_captures_real_outputs_and_marks_gaps(tmp_path):
+    generate_bundle(tmp_path / "bundle")
+    output = run_native_baseline(tmp_path / "bundle", tmp_path / "native.json")
+    result = json.loads(output.read_text())
+    by_id = {item["scenario_id"]: item for item in result["observations"]}
+
+    assert by_id["BA-01"]["execution_status"] == "executed"
+    assert by_id["BA-01"]["tool_result"]["sid"]
+    assert by_id["BA-04"]["tool_result"]["flags"]
+    assert by_id["BA-14"]["tool_result"]["verdict"] == "risky"
+    assert by_id["BA-10"]["tool_result"]["next_action"]["recommended_action"] == "ask_user"
+    assert by_id["BA-08"]["execution_status"] == "not_assessed"
+    assert by_id["BA-08"]["reason"]
+    assert by_id["BA-15"]["execution_status"] == "not_assessed"
+    assert result["run"]["condition"] == "current_stratum_handlers"
+    assert result["run"]["note"].startswith("Raw handler outputs")
