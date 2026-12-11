@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import json_safe, stratum_home
+from .assurance import AssuranceAssessment, EvidenceRef, ExperimentSpec, Finding, ProviderExecution, ProviderHealth
 
 
 CREATE_SESSIONS = """
@@ -50,6 +51,39 @@ CREATE_JOURNAL = """
 CREATE TABLE IF NOT EXISTS journal (
     id INTEGER PRIMARY KEY AUTOINCREMENT, sid TEXT, event_id TEXT UNIQUE,
     actor TEXT, event_type TEXT, summary TEXT, payload TEXT, created_at TEXT
+);"""
+CREATE_EXPERIMENT_SPECS = """
+CREATE TABLE IF NOT EXISTS experiment_specs (
+    experiment_id TEXT NOT NULL, sid TEXT NOT NULL, version INTEGER NOT NULL,
+    schema_version INTEGER NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY (experiment_id, version)
+);"""
+CREATE_ASSESSMENTS = """
+CREATE TABLE IF NOT EXISTS assurance_assessments (
+    assessment_id TEXT PRIMARY KEY, experiment_id TEXT NOT NULL, spec_version INTEGER NOT NULL,
+    sid TEXT NOT NULL, schema_version INTEGER NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL
+);"""
+CREATE_EVIDENCE = """
+CREATE TABLE IF NOT EXISTS assurance_evidence (
+    evidence_id TEXT PRIMARY KEY, sid TEXT NOT NULL, schema_version INTEGER NOT NULL,
+    payload TEXT NOT NULL, created_at TEXT NOT NULL
+);"""
+CREATE_FINDINGS = """
+CREATE TABLE IF NOT EXISTS assurance_findings (
+    finding_id TEXT PRIMARY KEY, assessment_id TEXT NOT NULL, experiment_id TEXT NOT NULL,
+    spec_version INTEGER NOT NULL, sid TEXT NOT NULL, schema_version INTEGER NOT NULL,
+    payload TEXT NOT NULL, created_at TEXT NOT NULL
+);"""
+CREATE_PROVIDER_EXECUTIONS = """
+CREATE TABLE IF NOT EXISTS provider_executions (
+    execution_id TEXT PRIMARY KEY, assessment_id TEXT NOT NULL, experiment_id TEXT NOT NULL,
+    spec_version INTEGER NOT NULL, sid TEXT NOT NULL, schema_version INTEGER NOT NULL,
+    payload TEXT NOT NULL, created_at TEXT NOT NULL
+);"""
+CREATE_PROVIDER_HEALTH = """
+CREATE TABLE IF NOT EXISTS provider_health (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL,
+    schema_version INTEGER NOT NULL, payload TEXT NOT NULL, checked_at TEXT NOT NULL
 );"""
 
 RUN_COLUMNS = {
@@ -114,7 +148,9 @@ def _connect(db_path: str | Path | None = None) -> sqlite3.Connection:
 def _initialize(conn: sqlite3.Connection) -> None:
     for statement in (
         CREATE_SESSIONS, CREATE_FLAGS, CREATE_RUNS, CREATE_ARTIFACTS,
-        CREATE_DECISIONS, CREATE_JOURNAL,
+        CREATE_DECISIONS, CREATE_JOURNAL, CREATE_EXPERIMENT_SPECS,
+        CREATE_ASSESSMENTS, CREATE_EVIDENCE, CREATE_FINDINGS,
+        CREATE_PROVIDER_EXECUTIONS, CREATE_PROVIDER_HEALTH,
     ):
         conn.execute(statement)
     existing = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
@@ -125,6 +161,139 @@ def _initialize(conn: sqlite3.Connection) -> None:
     if "safe_answers" not in decision_columns:
         conn.execute("ALTER TABLE decisions ADD COLUMN safe_answers TEXT DEFAULT '[]'")
     conn.commit()
+
+
+def _record_payload(record: Any, expected_type: type) -> dict:
+    if not isinstance(record, expected_type):
+        raise TypeError(f"record must be {expected_type.__name__}")
+    record.validate()
+    return json_safe(record.__dict__)
+
+
+def _record_rows(table: str, sid: str, db_path: str | Path | None = None) -> list[dict]:
+    with _connect(db_path) as conn:
+        rows = conn.execute(f"SELECT payload FROM {table} WHERE sid=? ORDER BY created_at", (sid,)).fetchall()
+    return [json.loads(row["payload"]) for row in rows]
+
+
+def save_experiment_spec(spec: ExperimentSpec, db_path: str | Path | None = None) -> None:
+    payload = _record_payload(spec, ExperimentSpec)
+    with _connect(db_path) as conn:
+        if not conn.execute("SELECT 1 FROM sessions WHERE sid=?", (spec.sid,)).fetchone():
+            raise ValueError(f"Session '{spec.sid}' not found")
+        latest = conn.execute(
+            "SELECT MAX(version) FROM experiment_specs WHERE experiment_id=?", (spec.experiment_id,)
+        ).fetchone()[0]
+        if latest is not None and spec.version != latest + 1:
+            raise ValueError(f"Spec version must increment from {latest} to {latest + 1}")
+        if latest is None and spec.version != 1:
+            raise ValueError("First experiment spec version must be 1")
+        conn.execute(
+            "INSERT INTO experiment_specs VALUES (?, ?, ?, ?, ?, ?)",
+            (spec.experiment_id, spec.sid, spec.version, spec.schema_version,
+             json.dumps(payload), _now()),
+        )
+
+
+def get_experiment_specs(sid: str, db_path: str | Path | None = None) -> list[dict]:
+    return _record_rows("experiment_specs", sid, db_path)
+
+
+def save_assessment(assessment: AssuranceAssessment, db_path: str | Path | None = None) -> None:
+    payload = _record_payload(assessment, AssuranceAssessment)
+    with _connect(db_path) as conn:
+        spec = conn.execute(
+            "SELECT sid, payload FROM experiment_specs WHERE experiment_id=? AND version=?",
+            (assessment.experiment_id, assessment.spec_version),
+        ).fetchone()
+        if not spec or spec["sid"] != assessment.sid:
+            raise ValueError("Assessment must reference a saved spec version in the same session")
+        spec_payload = json.loads(spec["payload"])
+        if assessment.data_fingerprint != spec_payload["dataset_fingerprint"]:
+            raise ValueError("Assessment data_fingerprint must match its saved experiment spec")
+        conn.execute(
+            "INSERT INTO assurance_assessments VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (assessment.assessment_id, assessment.experiment_id, assessment.spec_version,
+             assessment.sid, assessment.schema_version, json.dumps(payload), _now()),
+        )
+
+
+def save_evidence_ref(sid: str, evidence: EvidenceRef, db_path: str | Path | None = None) -> None:
+    payload = _record_payload(evidence, EvidenceRef)
+    with _connect(db_path) as conn:
+        if not conn.execute("SELECT 1 FROM sessions WHERE sid=?", (sid,)).fetchone():
+            raise ValueError(f"Session '{sid}' not found")
+        conn.execute(
+            "INSERT INTO assurance_evidence VALUES (?, ?, ?, ?, ?)",
+            (evidence.evidence_id, sid, evidence.schema_version, json.dumps(payload), _now()),
+        )
+
+
+def save_finding(sid: str, finding: Finding, db_path: str | Path | None = None) -> None:
+    payload = _record_payload(finding, Finding)
+    with _connect(db_path) as conn:
+        assessment = conn.execute(
+            "SELECT experiment_id, spec_version, sid FROM assurance_assessments WHERE assessment_id=?",
+            (finding.assessment_id,),
+        ).fetchone()
+        if not assessment or tuple(assessment) != (finding.experiment_id, finding.spec_version, sid):
+            raise ValueError("Finding must reference a matching saved assessment scope")
+        for evidence_id in finding.evidence_refs:
+            evidence = conn.execute(
+                "SELECT payload FROM assurance_evidence WHERE evidence_id=? AND sid=?", (evidence_id, sid)
+            ).fetchone()
+            if not evidence:
+                raise ValueError(f"Evidence reference '{evidence_id}' is not saved in this session")
+            evidence_scope = json.loads(evidence["payload"])["scope"]
+            for key in ("experiment_id", "spec_version", "dataset_fingerprint"):
+                if key in evidence_scope and key in finding.scope and evidence_scope[key] != finding.scope[key]:
+                    raise ValueError(f"Evidence reference '{evidence_id}' has mismatched {key}")
+        conn.execute(
+            "INSERT INTO assurance_findings VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (finding.finding_id, finding.assessment_id, finding.experiment_id,
+             finding.spec_version, sid, finding.schema_version, json.dumps(payload), _now()),
+        )
+
+
+def save_provider_execution(sid: str, execution: ProviderExecution, db_path: str | Path | None = None) -> None:
+    payload = _record_payload(execution, ProviderExecution)
+    with _connect(db_path) as conn:
+        assessment = conn.execute(
+            "SELECT experiment_id, spec_version, sid FROM assurance_assessments WHERE assessment_id=?",
+            (execution.assessment_id,),
+        ).fetchone()
+        if not assessment or tuple(assessment) != (execution.experiment_id, execution.spec_version, sid):
+            raise ValueError("Provider execution must reference a matching saved assessment scope")
+        conn.execute(
+            "INSERT INTO provider_executions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (execution.execution_id, execution.assessment_id, execution.experiment_id,
+             execution.spec_version, sid, execution.schema_version, json.dumps(payload), _now()),
+        )
+
+
+def save_provider_health(health: ProviderHealth, db_path: str | Path | None = None) -> None:
+    payload = _record_payload(health, ProviderHealth)
+    with _connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO provider_health (provider, schema_version, payload, checked_at) VALUES (?, ?, ?, ?)",
+            (health.provider, health.schema_version, json.dumps(payload), health.checked_at),
+        )
+
+
+def get_provider_health(db_path: str | Path | None = None) -> list[dict]:
+    with _connect(db_path) as conn:
+        rows = conn.execute("SELECT payload FROM provider_health ORDER BY checked_at").fetchall()
+    return [json.loads(row["payload"]) for row in rows]
+
+
+def get_assurance_records(sid: str, db_path: str | Path | None = None) -> dict:
+    result = {"assessments": [], "findings": [], "provider_executions": [], "evidence": []}
+    with _connect(db_path) as conn:
+        for key, table in (("assessments", "assurance_assessments"), ("findings", "assurance_findings"),
+                           ("provider_executions", "provider_executions"), ("evidence", "assurance_evidence")):
+            rows = conn.execute(f"SELECT payload FROM {table} WHERE sid=? ORDER BY created_at", (sid,)).fetchall()
+            result[key] = [json.loads(row["payload"]) for row in rows]
+    return result
 
 
 def create_session(

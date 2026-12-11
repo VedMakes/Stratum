@@ -8,6 +8,12 @@ from stratum.session import (
     _connect, create_session, get_artifacts, get_resolved_flags, get_run, get_session,
     resolve_flag, save_artifact, save_flag, save_run,
 )
+from stratum.assurance import AssuranceAssessment, EvidenceRef, ExperimentSpec, Finding, ProviderExecution
+from stratum.session import (
+    get_assurance_records, get_experiment_specs, get_provider_health, save_assessment, save_evidence_ref,
+    save_experiment_spec, save_finding, save_provider_execution,
+    save_provider_health,
+)
 
 
 class Result:
@@ -84,3 +90,108 @@ def test_session_database_is_owner_only(tmp_path):
         pass
 
     assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
+
+
+def _spec(sid, version=1):
+    return ExperimentSpec(
+        experiment_id="exp_local", sid=sid, version=version,
+        objective="Estimate the requested outcome", task="classification",
+        target_column="target", dataset_fingerprint="sha256:source",
+        row_unit="one row per entity snapshot", prediction_time="snapshot_time",
+        feature_availability={"feature": {"state": "unknown"}},
+        split_policy={"strategy": "temporal", "time_column": "snapshot_time"},
+        primary_metric="average_precision", metric_direction="maximize",
+    )
+
+
+def test_assurance_records_validate_scope_and_roundtrip_without_replacing_legacy(tmp_path):
+    sid = create_session("/tmp/data.csv", "target")
+    save_run(sid, "legacy_run", Result(), {"accuracy": .75})
+    spec = _spec(sid)
+    save_experiment_spec(spec)
+    assessment = AssuranceAssessment(
+        assessment_id="assess_1", experiment_id=spec.experiment_id, spec_version=1,
+        sid=sid, mode="assurance", status="planned", data_fingerprint=spec.dataset_fingerprint,
+        policy_version="1.0.0", created_at="2026-01-01T00:00:00Z",
+    )
+    save_assessment(assessment)
+    evidence = EvidenceRef(
+        evidence_id="evidence_1", kind="data_contract", uri="local:contract",
+        sha256="sha256:evidence", scope={"experiment_id": spec.experiment_id, "spec_version": 1},
+    )
+    save_evidence_ref(sid, evidence)
+    finding = Finding(
+        finding_id="finding_1", rule_id="FEATURE_AVAILABILITY_UNKNOWN", rule_version="1.0.0",
+        assessment_id="assess_1", experiment_id=spec.experiment_id, spec_version=1,
+        stage="framing", status="blocked", severity="high", title="Availability unknown",
+        observation="Feature timing has not been confirmed.", why_it_matters="It may not exist at scoring time.",
+        required_action="Ask the data owner.", evidence_refs=["evidence_1"],
+        scope={"feature": "feature", "dataset_fingerprint": spec.dataset_fingerprint},
+    )
+    save_finding(sid, finding)
+    execution = ProviderExecution(
+        execution_id="provider_1", assessment_id="assess_1", experiment_id=spec.experiment_id,
+        spec_version=1, provider="pandera", provider_version=None, capability="data_contract",
+        status="not_installed", config_digest=None, started_at="2026-01-01T00:00:00Z",
+        completed_at=None, external_execution_id=None, artifact_uri=None, error=None,
+    )
+    save_provider_execution(sid, execution)
+
+    records = get_assurance_records(sid)
+    assert get_run("legacy_run")["metrics"]["accuracy"] == .75
+    assert get_experiment_specs(sid) == [spec.__dict__]
+    assert records["assessments"] == [assessment.__dict__]
+    assert records["findings"] == [finding.__dict__]
+    assert records["provider_executions"] == [execution.__dict__]
+    assert records["evidence"] == [evidence.__dict__]
+    assert records["provider_executions"][0]["status"] == "not_installed"
+
+    from stratum.assurance import ProviderHealth
+    health = ProviderHealth(
+        provider="pandera", installed=False, version=None, capabilities=[],
+        status="not_installed", checked_at="2026-01-01T00:00:00Z", detail="Package absent",
+    )
+    save_provider_health(health)
+    assert get_provider_health() == [health.__dict__]
+
+
+def test_assurance_persistence_rejects_stale_data_and_mismatched_evidence(tmp_path):
+    sid = create_session("/tmp/data.csv", "target")
+    spec = _spec(sid)
+    save_experiment_spec(spec)
+    stale = AssuranceAssessment(
+        assessment_id="stale", experiment_id=spec.experiment_id, spec_version=1,
+        sid=sid, mode="assurance", status="planned", data_fingerprint="sha256:changed",
+        policy_version="1.0.0", created_at="2026-01-01T00:00:00Z",
+    )
+    import pytest
+    with pytest.raises(ValueError, match="must match"):
+        save_assessment(stale)
+    assessment = AssuranceAssessment(
+        assessment_id="current", experiment_id=spec.experiment_id, spec_version=1,
+        sid=sid, mode="assurance", status="planned", data_fingerprint=spec.dataset_fingerprint,
+        policy_version="1.0.0", created_at="2026-01-01T00:00:00Z",
+    )
+    save_assessment(assessment)
+    evidence = EvidenceRef(
+        evidence_id="wrong_scope", kind="audit", uri="local:audit", sha256="sha256:item",
+        scope={"experiment_id": "another_experiment", "spec_version": 1},
+    )
+    save_evidence_ref(sid, evidence)
+    finding = Finding(
+        finding_id="bad_finding", rule_id="R1", rule_version="1", assessment_id="current",
+        experiment_id=spec.experiment_id, spec_version=1, stage="framing", status="warning",
+        severity="medium", title="Finding", observation="Observed", why_it_matters="Reason",
+        required_action="Review", evidence_refs=["wrong_scope"], scope={"experiment_id": spec.experiment_id},
+    )
+    with pytest.raises(ValueError, match="mismatched experiment_id"):
+        save_finding(sid, finding)
+
+
+def test_assurance_records_reject_missing_fields_and_wrong_scope():
+    import pytest
+
+    with pytest.raises(ValueError, match="Missing ExperimentSpec fields"):
+        ExperimentSpec.from_dict({"experiment_id": "exp"})
+    with pytest.raises(ValueError, match="unknown"):
+        _spec("sid").__class__(**{**_spec("sid").__dict__, "feature_availability": {"x": {"state": "maybe"}}}).validate()
