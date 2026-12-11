@@ -16,7 +16,7 @@ from ..assurance import (
 )
 from ..data.contracts import build_data_contract, compare_to_contract
 from ..data.splitter import file_sha256
-from ..integrations.pandera_data import PanderaDataContractProvider
+from ..integrations.pandera_data import PanderaDataContractProvider, pandera_runtime_identity
 from ..integrations import PROVIDER_CAPABILITIES
 from ..session import (
     finalize_assessment, get_experiment_specs, get_session, get_workflow_blockers,
@@ -506,7 +506,11 @@ def run_assurance_assess(
         artifact_uri=evidence_by_name["pandera_data_contract"].uri,
         error=(pandera_result.get("error") or pandera_result.get("detail"))
         if pandera_result["status"] in {"failed", "misconfigured"} else None,
-        scope={"data_fingerprint": actual_fingerprint, "split_id": split_id},
+        scope={
+            "data_fingerprint": actual_fingerprint,
+            "split_id": split_id,
+            "provider_runtime": pandera_runtime_identity(),
+        },
     )
     save_provider_execution(sid, provider_execution)
 

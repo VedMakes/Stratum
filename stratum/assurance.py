@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, fields
 from typing import Any
 
-ASSURANCE_POLICY_VERSION = "1.0.0"
+ASSURANCE_POLICY_VERSION = "1.1.0"
 
 
 def _required(value: Any, name: str) -> None:

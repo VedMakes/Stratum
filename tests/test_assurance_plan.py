@@ -209,8 +209,10 @@ def test_assurance_assess_executes_checks_and_binds_approval_to_split(tmp_path):
         "split_contamination", "domain_decisions",
     }
     assert result["checks"]["pandera_data_contract"]["status"] in {"executed", "not_installed"}
+    from stratum.integrations.pandera_data import pandera_runtime_identity
     assert result["provider_executions"][0]["scope"] == {
         "data_fingerprint": result["dataset_fingerprint"], "split_id": split["split_id"],
+        "provider_runtime": pandera_runtime_identity(),
     }
     assert result["training_features"] == ["feature", "retained"]
     assert result["excluded_features"] == ["excluded"]
@@ -375,6 +377,73 @@ def test_source_change_marks_assessment_stale_and_preserves_history(tmp_path):
     assert handoff["provider_executions"][-1]["assessment_stale"] is True
 
 
+def test_provider_runtime_change_stales_assessment_before_training(tmp_path, monkeypatch):
+    source, sid, split, _, assessed, _ = _ready_assessment(tmp_path)
+    import stratum.integrations.pandera_data as provider
+
+    monkeypatch.setattr(provider, "pandera_runtime_identity", lambda: {
+        "pandera_version": "different-version",
+        "pandera_api_status": "available",
+        "pandas_version": "different-version",
+    })
+
+    result = asyncio.run(dispatch_tool("stratum_train", {
+        "file": str(source), "target": "target", "sid": sid,
+        "split_id": split["split_id"],
+    }))
+
+    records = get_assurance_records(sid)
+    prior = next(
+        item for item in records["assessments"]
+        if item["assessment_id"] == assessed["assessment_id"]
+    )
+    assert "provider compatibility changed" in result["error"]
+    assert result["assessment_status"] == "stale"
+    assert result["recommended_action"] == "rerun_assurance_assessment"
+    assert prior["status"] == "stale"
+    assert records["invalidations"][-1]["trigger"] == "provider_compatibility_changed"
+
+
+def test_matching_provider_runtime_keeps_assessment_current(tmp_path):
+    from stratum.integrations.pandera_data import pandera_runtime_mismatches
+
+    runtime = {
+        "pandera_version": "0.1",
+        "pandera_api_status": "available",
+        "pandas_version": "2.0",
+    }
+    records = {"provider_executions": [{
+        "assessment_id": "assessment", "provider": "pandera",
+        "scope": {"provider_runtime": runtime},
+    }]}
+
+    from stratum.integrations import pandera_data
+    from unittest.mock import patch
+    with patch.object(pandera_data, "pandera_runtime_identity", return_value=runtime):
+        assert pandera_runtime_mismatches(records["provider_executions"], "assessment") == []
+
+
+def test_status_marks_provider_runtime_change_stale(tmp_path, monkeypatch):
+    _, sid, _, _, assessed, _ = _ready_assessment(tmp_path)
+    import stratum.integrations.pandera_data as provider
+    from stratum.tools.tool_status import run_status
+
+    monkeypatch.setattr(provider, "pandera_runtime_identity", lambda: {
+        "pandera_version": "different-version",
+        "pandera_api_status": "available",
+        "pandas_version": "different-version",
+    })
+
+    status = run_status(sid=sid)
+    prior = next(
+        item for item in status["assurance"]["assessments"]
+        if item["assessment_id"] == assessed["assessment_id"]
+    )
+
+    assert prior["status"] == "stale"
+    assert status["assurance"]["invalidations"][-1]["trigger"] == "provider_compatibility_changed"
+
+
 def test_decision_change_invalidates_ready_assessment(tmp_path):
     source, sid, split, _, assessed, _ = _ready_assessment(tmp_path)
     from stratum.tools.tool_decisions import run_create_decision, run_resolve_decision
@@ -452,7 +521,7 @@ def test_policy_version_change_stales_prior_assessment_and_reassessments_use_new
     source, sid, split, _, assessed, _ = _ready_assessment(tmp_path)
     import stratum.tools.tool_assurance as assurance_tool
 
-    monkeypatch.setattr(assurance_tool, "ASSURANCE_POLICY_VERSION", "1.1.0")
+    monkeypatch.setattr(assurance_tool, "ASSURANCE_POLICY_VERSION", "1.2.0")
     result = asyncio.run(dispatch_tool("stratum_assurance_assess", {
         "file": str(source), "sid": sid, "split_id": split["split_id"],
     }))
@@ -464,12 +533,12 @@ def test_policy_version_change_stales_prior_assessment_and_reassessments_use_new
                if item["assessment_id"] == result["assessment_id"])
     assert old["status"] == "stale"
     assert new["status"] == "ready_for_training"
-    assert new["policy_version"] == "1.1.0"
+    assert new["policy_version"] == "1.2.0"
     assert assessed["assessment_id"] in result["invalidated_assessments"]
     assert any(
         item["assessment_id"] == assessed["assessment_id"]
         and item["trigger"] == "assurance_policy_updated"
-        and item["scope"]["policy_version"] == "1.0.0"
+        and item["scope"]["policy_version"] == "1.1.0"
         for item in records["invalidations"]
     )
 
@@ -478,7 +547,7 @@ def test_training_refuses_assessment_from_older_policy_version(tmp_path, monkeyp
     source, sid, split, _, assessed, _ = _ready_assessment(tmp_path)
     import stratum.tools.tool_train as train_tool
 
-    monkeypatch.setattr(train_tool, "ASSURANCE_POLICY_VERSION", "1.1.0")
+    monkeypatch.setattr(train_tool, "ASSURANCE_POLICY_VERSION", "1.2.0")
     result = asyncio.run(dispatch_tool("stratum_train", {
         "file": str(source), "target": "target", "sid": sid,
         "split_id": split["split_id"],
@@ -497,7 +566,7 @@ def test_status_refreshes_old_policy_assessments(tmp_path, monkeypatch):
     _, sid, _, _, assessed, _ = _ready_assessment(tmp_path)
     import stratum.tools.tool_status as status_tool
 
-    monkeypatch.setattr(status_tool, "ASSURANCE_POLICY_VERSION", "1.1.0")
+    monkeypatch.setattr(status_tool, "ASSURANCE_POLICY_VERSION", "1.2.0")
     status = status_tool.run_status(sid=sid)
 
     stale = next(
@@ -505,7 +574,7 @@ def test_status_refreshes_old_policy_assessments(tmp_path, monkeypatch):
         if item["assessment_id"] == assessed["assessment_id"]
     )
     assert stale["status"] == "stale"
-    assert status["assurance_policy_version"] == "1.1.0"
+    assert status["assurance_policy_version"] == "1.2.0"
     assert status["assurance"]["invalidations"][-1]["trigger"] == "assurance_policy_updated"
 
 

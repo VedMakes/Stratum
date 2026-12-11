@@ -5,6 +5,7 @@ from pathlib import Path
 from ..assurance import ASSURANCE_POLICY_VERSION
 from ..common import json_safe
 from ..integrations import PROVIDER_CAPABILITIES
+from ..integrations.pandera_data import pandera_runtime_mismatches
 from ..session import (
     get_artifacts,
     get_assurance_records,
@@ -156,6 +157,21 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
         reason=f"Assurance policy version changed to {ASSURANCE_POLICY_VERSION}.",
         policy_version=ASSURANCE_POLICY_VERSION,
     )
+    assurance_records = get_assurance_records(sid)
+    for assessment in assurance_records["assessments"]:
+        if assessment.get("status") != "ready_for_training":
+            continue
+        mismatches = pandera_runtime_mismatches(
+            assurance_records["provider_executions"], assessment["assessment_id"]
+        )
+        if mismatches:
+            invalidate_assessments(
+                sid,
+                trigger="provider_compatibility_changed",
+                reason="The Pandera or pandas runtime differs from the environment recorded during assessment; rerun the assessment.",
+                experiment_id=assessment["experiment_id"],
+                split_id=assessment.get("split_id"),
+            )
     runs = get_session_runs(sid)
     artifacts = get_artifacts(sid)
     best = _best_run(runs)

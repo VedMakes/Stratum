@@ -315,6 +315,10 @@ coordination, not a distributed database or high-availability deployment.
    modified/missing saved split or changed assurance policy version makes
    affected assessments stale; historical
    findings and provider records are retained but cannot authorize training.
+   Before assurance-mode training, Stratum also compares the recorded Pandera
+   API/version and pandas version with the current runtime; a change stales the
+   assessment and requires reassessment. This compatibility rule is part of
+   assurance policy version `1.1.0`; older assessments are invalidated.
    Status and report responses annotate each finding/provider/evidence record
    with its parent assessment state so historical `executed` provider work is
    not confused with current evidence. They also expose the latest recorded
