@@ -187,9 +187,11 @@ PATH issues by setting `command` to the full path of `.venv/bin/stratum-mcp`
 client. MCP configuration formats differ, so use the client's own instructions
 for where to put the JSON snippet.
 
-The stdio setup is covered by a subprocess smoke test that completes MCP
-initialization and lists the registered tools. CI runs this handshake against
-the installed package.
+The stdio setup is covered by a subprocess smoke test that initializes MCP,
+lists the registered tools, calls `stratum_profile` on a temporary CSV, then
+reads that session back through `stratum_status`. This checks transport,
+serialization, and persistence without treating fixture data as a modeling
+benchmark. CI runs it against the installed package.
 
 ## Optional Agent Skill
 
