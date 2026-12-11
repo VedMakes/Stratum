@@ -5,7 +5,7 @@ import os
 import pytest
 
 from stratum.session import (
-    _connect, create_session, get_artifacts, get_resolved_flags, get_run, get_session,
+    _connect, create_session, finalize_assessment, get_artifacts, get_resolved_flags, get_run, get_session,
     resolve_flag, save_artifact, save_flag, save_run,
 )
 from stratum.assurance import AssuranceAssessment, EvidenceRef, ExperimentSpec, Finding, ProviderExecution
@@ -100,7 +100,7 @@ def _spec(sid, version=1):
         row_unit="one row per entity snapshot", prediction_time="snapshot_time",
         feature_availability={"feature": {"state": "unknown"}},
         split_policy={"strategy": "temporal", "time_column": "snapshot_time"},
-        primary_metric="average_precision", metric_direction="maximize",
+        primary_metric="f1", metric_direction="maximize",
     )
 
 
@@ -195,3 +195,21 @@ def test_assurance_records_reject_missing_fields_and_wrong_scope():
         ExperimentSpec.from_dict({"experiment_id": "exp"})
     with pytest.raises(ValueError, match="unknown"):
         _spec("sid").__class__(**{**_spec("sid").__dict__, "feature_availability": {"x": {"state": "maybe"}}}).validate()
+
+
+def test_assessment_only_authorizes_training_after_successful_finalization():
+    sid = create_session("/tmp/data.csv", "target")
+    spec = _spec(sid)
+    save_experiment_spec(spec)
+    assessment = AssuranceAssessment(
+        assessment_id="running_assessment", experiment_id=spec.experiment_id,
+        spec_version=1, sid=sid, mode="assurance", status="running",
+        data_fingerprint=spec.dataset_fingerprint, policy_version="1.0.0",
+        created_at="2026-01-01T00:00:00Z", split_id="split_exact",
+    )
+    save_assessment(assessment)
+
+    finalize_assessment(sid, assessment.assessment_id, "ready_for_training")
+    assert get_assurance_records(sid)["assessments"][0]["status"] == "ready_for_training"
+    with pytest.raises(ValueError, match="Only a running"):
+        finalize_assessment(sid, assessment.assessment_id, "ready_for_training")

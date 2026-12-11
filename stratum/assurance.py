@@ -43,6 +43,20 @@ class ExperimentSpec:
             raise ValueError("task must be classification or regression")
         if self.metric_direction not in {"minimize", "maximize"}:
             raise ValueError("metric_direction must be minimize or maximize")
+        metric_directions = (
+            {"accuracy": "maximize", "f1": "maximize", "roc_auc": "maximize"}
+            if self.task == "classification" else
+            {"mse": "minimize", "mae": "minimize", "rmse": "minimize", "r2": "maximize"}
+        )
+        if self.primary_metric not in metric_directions:
+            raise ValueError(
+                f"primary_metric must be one of {sorted(metric_directions)} for {self.task}; "
+                "the configured model API does not support the requested metric."
+            )
+        if self.metric_direction != metric_directions[self.primary_metric]:
+            raise ValueError(
+                f"metric_direction for {self.primary_metric} must be {metric_directions[self.primary_metric]}"
+            )
         if not isinstance(self.feature_availability, dict) or not isinstance(self.split_policy, dict):
             raise ValueError("feature_availability and split_policy must be objects")
         for feature, state in self.feature_availability.items():
@@ -182,6 +196,7 @@ class AssuranceAssessment:
     data_fingerprint: str
     policy_version: str
     created_at: str
+    split_id: str | None = None
     schema_version: int = 1
 
     def validate(self) -> None:
@@ -191,5 +206,7 @@ class AssuranceAssessment:
             _required(getattr(self, name), name)
         if self.mode not in {"exploratory", "assurance"}:
             raise ValueError("mode must be exploratory or assurance")
-        if self.status not in {"planned", "running", "blocked", "complete", "failed", "stale"}:
+        if self.status not in {
+            "planned", "running", "blocked", "ready_for_training", "complete", "failed", "stale",
+        }:
             raise ValueError("invalid assessment status")

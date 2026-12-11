@@ -282,11 +282,25 @@ SQLite; on POSIX systems, the database file is restricted to the current OS user
    check contamination with `stratum_contamination`. Group splits keep groups
    disjoint and exclude the group column from model features. Predefined splits
    use a train/test assignment column and remove it from the saved partitions.
+   For an explicit, auditable pre-training gate, create a dataset-bound plan
+   with `stratum_assurance_plan`, recording feature availability as confirmed,
+   rejected, or unknown from evidence rather than assumption. Then call
+   `stratum_assurance_assess` with the persisted split ID. It executes the
+   contract, label-quality, leakage, split-contamination, provenance, and
+   blocking-decision checks. A `ready_for_training` result authorizes only that
+   dataset fingerprint and split; rejected or unlisted features are not used
+   for the planned experiment. Findings remain visible and unresolved/high-risk
+   conditions block training. This is a pre-training assessment, not a claim
+   that a model has passed evaluation.
 6. Pass the returned `split_id` and `sid` to `stratum_train` to train and
    evaluate on those exact saved partitions. Each split has unique persisted
    files and a manifest with source and partition checksums, so later splits do
-   not invalidate earlier split IDs. Training without a `split_id` retains a
-   deterministic internal holdout and records its strategy. Tuning from group
+   not invalidate earlier split IDs. In sessions with an assurance plan,
+   training requires the matching ready assessment and its exact split ID;
+   pass `experiment_id` when the session contains multiple plans. Sessions
+   without an assurance plan keep the ordinary exploratory path. Training
+   without a `split_id` retains a deterministic internal holdout and records
+   its strategy. Tuning from group
    and temporal splits uses GroupKFold and TimeSeriesSplit respectively;
    predefined splits reject exact row-value overlap across partitions. Training
    compares against a majority-prior classifier or mean-prediction regressor on
@@ -334,6 +348,8 @@ Data and guardrail tools:
 - `stratum_drift`
 - `stratum_drift_current`
 - `stratum_audit`
+- `stratum_assurance_plan`
+- `stratum_assurance_assess`
 - `stratum_leakage_deep`
 - `stratum_label_quality`
 - `stratum_contamination`

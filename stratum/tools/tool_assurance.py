@@ -1,16 +1,22 @@
 from __future__ import annotations
 
 from importlib.metadata import PackageNotFoundError, version
+import hashlib
+import json
+import os
+from datetime import datetime, timezone
 from pathlib import Path
 import uuid
 
-from ..assurance import AssuranceAssessment, ExperimentSpec, Finding
+from ..assurance import AssuranceAssessment, EvidenceRef, ExperimentSpec, Finding
+from ..data.contracts import build_data_contract, compare_to_contract
 from ..data.splitter import file_sha256
 from ..session import (
-    get_session, save_assessment, save_experiment_spec,
-    save_finding, save_provider_health,
+    finalize_assessment, get_experiment_specs, get_session, get_workflow_blockers,
+    save_artifact, save_assessment, save_evidence_ref, save_experiment_spec, save_finding,
+    save_provider_health,
 )
-from ..common import load_csv
+from ..common import json_safe, load_csv, stratum_home
 
 
 def _health(provider: str, package: str, capabilities: list[str], checked_at: str) -> dict:
@@ -33,6 +39,36 @@ def _health(provider: str, package: str, capabilities: list[str], checked_at: st
     record.validate()
     save_provider_health(record)
     return health
+
+
+def _save_check_evidence(
+    sid: str, assessment_id: str, experiment_id: str, spec_version: int,
+    split_id: str, kind: str, result: dict,
+) -> EvidenceRef:
+    scope = {
+        "assessment_id": assessment_id, "experiment_id": experiment_id,
+        "spec_version": spec_version, "split_id": split_id,
+    }
+    payload = json.dumps(json_safe(result), sort_keys=True, indent=2, default=str)
+    digest = hashlib.sha256(payload.encode()).hexdigest()
+    directory = stratum_home() / "assurance" / sid / assessment_id
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name == "posix":
+        directory.chmod(0o700)
+    path = directory / f"{kind}.json"
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(payload, encoding="utf-8")
+    temporary.replace(path)
+    if os.name == "posix":
+        path.chmod(0o600)
+    save_artifact(
+        sid, "assurance_evidence", str(path),
+        metadata={"assessment_id": assessment_id, "check": kind, "sha256": digest, "scope": scope},
+    )
+    return EvidenceRef(
+        evidence_id=f"evidence_{uuid.uuid4().hex[:12]}", kind=kind,
+        uri=path.as_uri(), sha256=digest, scope=scope,
+    )
 
 
 def run_assurance_plan(file: str, sid: str, spec: dict) -> dict:
@@ -107,4 +143,266 @@ def run_assurance_plan(file: str, sid: str, spec: dict) -> dict:
         ],
         "findings": findings,
         "note": "Planning is not an assessment result. Provider availability does not mean a provider check was executed.",
+    }
+
+
+def run_assurance_assess(
+    file: str, sid: str, split_id: str, experiment_id: str | None = None,
+) -> dict:
+    """Execute dataset/split preflight checks and authorize only a matching split."""
+    from .tool_contamination import run_contamination
+    from .tool_label_quality import run_label_quality
+    from .tool_leakage_deep import run_leakage_deep
+    from .tool_train import _load_saved_split
+
+    source = Path(file).expanduser().resolve()
+    df, error = load_csv(str(source))
+    if error:
+        return error
+    session = get_session(sid)
+    if not session:
+        return {"error": f"Session '{sid}' not found."}
+    if session.get("dataset_path") and Path(session["dataset_path"]).expanduser().resolve() != source:
+        return {"error": "CSV path does not match this session."}
+    specs = get_experiment_specs(sid)
+    if not specs:
+        return {"error": "No assurance plan exists for this session."}
+    experiment_ids = {item["experiment_id"] for item in specs}
+    if experiment_id is None:
+        if len(experiment_ids) != 1:
+            return {"error": "Pass experiment_id because this session has multiple assurance experiments."}
+        experiment_id = next(iter(experiment_ids))
+    matching_specs = [item for item in specs if item["experiment_id"] == experiment_id]
+    if not matching_specs:
+        return {"error": f"Experiment '{experiment_id}' was not found in this session."}
+    spec = max(matching_specs, key=lambda item: item["version"])
+    target = spec["target_column"]
+    actual_fingerprint = file_sha256(source)
+    if actual_fingerprint != spec["dataset_fingerprint"]:
+        return {"error": "Dataset changed after the assurance plan was created; create a new plan."}
+    if target not in df.columns:
+        return {"error": f"Target column '{target}' is absent from the dataset."}
+
+    label_result = run_label_quality(str(source), target)
+    if "error" in label_result:
+        return label_result
+    missing_labels = [item for item in label_result["issues"] if item["issue_type"] == "null_labels"]
+    if missing_labels:
+        assessment_id = f"assess_{uuid.uuid4().hex[:12]}"
+        created_at = datetime.now(timezone.utc).isoformat()
+        assessment = AssuranceAssessment(
+            assessment_id=assessment_id, experiment_id=experiment_id,
+            spec_version=spec["version"], sid=sid, mode="assurance", status="failed",
+            data_fingerprint=actual_fingerprint, policy_version="1.0.0", created_at=created_at,
+            split_id=split_id,
+        )
+        save_assessment(assessment)
+        evidence = _save_check_evidence(
+            sid, assessment_id, experiment_id, spec["version"], split_id,
+            "label_quality", label_result,
+        )
+        save_evidence_ref(sid, evidence)
+        item = missing_labels[0]
+        finding = Finding(
+            finding_id=f"finding_{uuid.uuid4().hex[:12]}", rule_id="DATASET_NULL_LABELS",
+            rule_version="1.0.0", assessment_id=assessment_id, experiment_id=experiment_id,
+            spec_version=spec["version"], stage="label_quality", status="blocked", severity="high",
+            title="Target contains missing labels", observation=item.get("reasoning", "Some target labels are missing."),
+            why_it_matters="Supervised training and evaluation require known outcomes for the rows being assessed.",
+            required_action="Resolve or exclude unlabeled rows according to the data collection and labeling process; do not impute outcomes without domain justification.",
+            evidence_refs=[evidence.evidence_id],
+            scope={"dataset_fingerprint": actual_fingerprint, "missing_label_count": item["count"]},
+        )
+        save_finding(sid, finding)
+        return {
+            "sid": sid, "experiment_id": experiment_id, "spec_version": spec["version"],
+            "assessment_id": assessment_id, "assessment_status": "failed",
+            "failure_type": "dataset_fault", "dataset_fingerprint": actual_fingerprint,
+            "split_id": split_id, "checks": {"label_quality": label_result},
+            "checks_not_run": ["provenance", "data_contract", "leakage", "split_contamination", "domain_decisions"],
+            "findings": [finding.__dict__], "evidence": [evidence.__dict__],
+        }
+
+    train, test, manifest, error = _load_saved_split(str(source), target, sid, split_id)
+    if error:
+        return error
+    policy = spec["split_policy"]
+    expected_strategy = policy.get("strategy", policy.get("mode"))
+    if not expected_strategy:
+        return {"error": "The assurance specification must declare split_policy.strategy before assessment."}
+    if manifest.get("strategy") != expected_strategy:
+        return {
+            "error": "Saved split strategy does not match the assurance specification.",
+            "expected_strategy": expected_strategy,
+            "actual_strategy": manifest.get("strategy"),
+        }
+    parameter_aliases = {
+        "time_column": "time_col", "group_column": "group_col",
+        "test_fraction": "test_size",
+    }
+    for key, expected_value in policy.items():
+        if key in {"strategy", "mode"}:
+            continue
+        manifest_key = parameter_aliases.get(key, key)
+        actual_value = manifest.get("parameters", {}).get(manifest_key)
+        if actual_value != expected_value:
+            return {
+                "error": f"Saved split parameter '{key}' does not match the assurance specification.",
+                "expected": expected_value, "actual": actual_value,
+            }
+    intentional_gap = (
+        int(manifest.get("parameters", {}).get("gap_rows", 0))
+        if manifest.get("strategy") == "temporal" else 0
+    )
+    accounted_rows = int(manifest["train_rows"]) + int(manifest["test_rows"]) + intentional_gap
+    provenance_result = {
+        "status": "pass" if accounted_rows == len(df) else "failed",
+        "source_sha256": manifest["source_sha256"],
+        "train_sha256": manifest["train_sha256"],
+        "test_sha256": manifest["test_sha256"],
+        "source_rows": len(df), "train_rows": manifest["train_rows"],
+        "test_rows": manifest["test_rows"], "intentional_gap_rows": intentional_gap,
+    }
+
+    confirmed = [name for name, state in spec["feature_availability"].items() if state["state"] == "confirmed"]
+    unknown = [name for name, state in spec["feature_availability"].items() if state["state"] == "unknown"]
+    rejected = [name for name, state in spec["feature_availability"].items() if state["state"] == "rejected"]
+    issues: list[dict] = []
+    if provenance_result["status"] != "pass":
+        issues.append({
+            "check": "provenance", "severity": "high", "type": "split_row_accounting_mismatch",
+            "message": "Saved train/test rows and declared temporal gap do not account for the source rows.",
+            "details": provenance_result,
+        })
+    if not confirmed:
+        issues.append({
+            "check": "feature_availability", "severity": "high", "type": "no_confirmed_features",
+            "message": "The specification contains no features confirmed available at prediction time.",
+        })
+    if unknown:
+        issues.append({
+            "check": "feature_availability", "severity": "high", "type": "unknown_feature_availability",
+            "message": "Prediction-time availability is unconfirmed for listed features.", "features": unknown,
+        })
+    absent_confirmed = [name for name in confirmed if name not in train.columns or name not in test.columns]
+    if absent_confirmed:
+        issues.append({
+            "check": "feature_availability", "severity": "high", "type": "confirmed_feature_absent",
+            "message": "Confirmed features are absent from the saved split.", "features": absent_confirmed,
+        })
+    selected_train = train[[name for name in confirmed if name in train.columns] + [target]]
+    selected_test = test[[name for name in confirmed if name in test.columns] + [target]]
+
+    contract = build_data_contract(selected_train, target=target)
+    contract_result = compare_to_contract(contract, selected_test, target=target, prediction_data=False)
+    checks = {"provenance": provenance_result, "data_contract": contract_result}
+    for item in contract_result["issues"]:
+        issues.append({
+            "check": "data_contract", "severity": "high" if item["severity"] == "blocker" else "medium",
+            "type": item["issue_type"], "message": item["message"], "column": item.get("column"),
+            "details": item,
+        })
+
+    checks["label_quality"] = label_result
+    for item in label_result["issues"]:
+        issues.append({
+            "check": "label_quality", "severity": item.get("severity", "medium"),
+            "type": item["issue_type"], "message": item.get("reasoning", item["issue_type"]),
+            "details": item,
+        })
+
+    split_policy = spec["split_policy"]
+    time_col = split_policy.get("time_column", split_policy.get("time_col"))
+    leakage_result = run_leakage_deep(
+        str(source), target, time_col=time_col, sid=sid,
+        features=confirmed, confirmed_features=confirmed,
+    )
+    if "error" in leakage_result:
+        return leakage_result
+    checks["leakage"] = leakage_result
+    for item in leakage_result["flags"]:
+        issues.append({
+            "check": "leakage", "severity": item.get("severity", "medium"),
+            "type": item["flag_type"], "message": item.get("reasoning", item["flag_type"]),
+            "column": item.get("column"), "details": item,
+        })
+
+    contamination = run_contamination(
+        manifest["train_path"], manifest["test_path"], target=target,
+        id_col=split_policy.get("id_column"), time_col=time_col,
+    )
+    if "error" in contamination:
+        return contamination
+    checks["split_contamination"] = contamination
+    for item in contamination["flags"]:
+        issues.append({
+            "check": "split_contamination", "severity": item["severity"],
+            "type": item["flag_type"], "message": item.get("reasoning", item["flag_type"]),
+            "column": item.get("column"), "details": item,
+        })
+
+    blockers = get_workflow_blockers(sid)
+    if blockers:
+        checks["domain_decisions"] = {"status": "blocked", "blocking_decisions": blockers}
+        issues.append({
+            "check": "domain_decisions", "severity": "high", "type": "unresolved_blocking_decisions",
+            "message": "Blocking domain decisions remain unresolved or were answered unsafely.",
+            "details": blockers,
+        })
+    else:
+        checks["domain_decisions"] = {"status": "pass", "blocking_decisions": []}
+
+    assessment_id = f"assess_{uuid.uuid4().hex[:12]}"
+    created_at = datetime.now(timezone.utc).isoformat()
+    blocked = any(item["severity"] in {"critical", "high", "blocker"} for item in issues)
+    assessment = AssuranceAssessment(
+        assessment_id=assessment_id, experiment_id=experiment_id,
+        spec_version=spec["version"], sid=sid, mode="assurance",
+        status="running",
+        data_fingerprint=actual_fingerprint, policy_version="1.0.0",
+        created_at=created_at, split_id=split_id,
+    )
+
+    evidence_ids = {}
+    evidence_records = []
+    for name, result in checks.items():
+        evidence = _save_check_evidence(
+            sid, assessment_id, experiment_id, spec["version"], split_id, name, result,
+        )
+        save_evidence_ref(sid, evidence)
+        evidence_ids[name] = evidence.evidence_id
+        evidence_records.append(evidence.__dict__)
+    save_assessment(assessment)
+
+    findings = []
+    for item in issues:
+        level = item["severity"]
+        status = "blocked" if level in {"critical", "high", "blocker"} else "warning"
+        finding = Finding(
+            finding_id=f"finding_{uuid.uuid4().hex[:12]}",
+            rule_id=item["type"].upper(), rule_version="1.0.0",
+            assessment_id=assessment_id, experiment_id=experiment_id,
+            spec_version=spec["version"], stage=item["check"], status=status,
+            severity=level if level in {"critical", "high", "medium", "low", "info"} else "high",
+            title=item["type"].replace("_", " ").capitalize(), observation=item["message"],
+            why_it_matters="This finding may affect whether the specified evaluation answers the intended question.",
+            required_action="Review the evidence and resolve the underlying data or experiment-scope issue.",
+            evidence_refs=[evidence_ids[item["check"]]] if item["check"] in evidence_ids else [],
+            scope={"split_id": split_id, "dataset_fingerprint": actual_fingerprint,
+                   **({"column": item["column"]} if item.get("column") else {})},
+        )
+        save_finding(sid, finding)
+        findings.append(finding.__dict__)
+    final_status = "blocked" if blocked else "ready_for_training"
+    finalize_assessment(sid, assessment_id, final_status)
+
+    return {
+        "sid": sid, "experiment_id": experiment_id, "spec_version": spec["version"],
+        "assessment_id": assessment_id, "assessment_status": final_status,
+        "dataset_fingerprint": actual_fingerprint, "split_id": split_id,
+        "checks": checks, "findings": findings,
+        "evidence": evidence_records,
+        "excluded_features": rejected,
+        "training_features": [name for name in confirmed if name in train.columns],
+        "note": "This is a pre-training assessment; model evaluation is produced by stratum_train after authorization.",
     }

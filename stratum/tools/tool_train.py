@@ -24,7 +24,9 @@ from .eval_common import (
 from ..session import (
     ensure_session,
     get_artifacts,
+    get_assurance_records,
     get_decisions,
+    get_experiment_specs,
     get_session_by_file,
     get_workflow_blockers,
     save_artifact,
@@ -167,6 +169,7 @@ def run_train(
     task: str = "auto",
     sid: str | None = None,
     split_id: str | None = None,
+    experiment_id: str | None = None,
     metric: str | None = None,
     metric_direction: str | None = None,
 ) -> dict:
@@ -189,6 +192,76 @@ def run_train(
             "recommended_action": "ask_user",
             "blocked_decisions": blockers,
         }
+    experiment_specs = get_experiment_specs(sid)
+    active_spec = None
+    if experiment_specs:
+        available_experiments = {item["experiment_id"] for item in experiment_specs}
+        if experiment_id is None:
+            if len(available_experiments) != 1:
+                return {"error": "Pass experiment_id because this session has multiple assurance experiments."}
+            experiment_id = next(iter(available_experiments))
+        matching_specs = [item for item in experiment_specs if item["experiment_id"] == experiment_id]
+        if not matching_specs:
+            return {"error": f"Experiment '{experiment_id}' was not found in this session."}
+        latest_spec = max(matching_specs, key=lambda item: item["version"])
+        records = get_assurance_records(sid)
+        assessments = [
+            item for item in records["assessments"]
+            if item["experiment_id"] == latest_spec["experiment_id"]
+            and item["spec_version"] == latest_spec["version"]
+        ]
+        current_assessment = assessments[-1] if assessments else None
+        if file_sha256(file) != latest_spec["dataset_fingerprint"]:
+            return {
+                "error": "Training is blocked because the dataset differs from the active assurance specification.",
+                "sid": sid,
+                "recommended_action": "reassess_dataset",
+            }
+        if (
+            current_assessment is None
+            or current_assessment["status"] != "ready_for_training"
+            or not current_assessment.get("split_id")
+            or split_id != current_assessment["split_id"]
+        ):
+            return {
+                "error": "Training is blocked until a ready_for_training assurance assessment approves the exact split_id.",
+                "sid": sid,
+                "assessment_status": current_assessment["status"] if current_assessment else "not_assessed",
+                "required_split_id": current_assessment.get("split_id") if current_assessment else None,
+                "recommended_action": "complete_assurance_assessment",
+            }
+        active_spec = latest_spec
+        if target != active_spec["target_column"]:
+            return {
+                "error": "Requested target conflicts with the active assurance specification.",
+                "expected_target": active_spec["target_column"],
+            }
+        if task != "auto" and task != active_spec["task"]:
+            return {
+                "error": "Requested task conflicts with the active assurance specification.",
+                "expected_task": active_spec["task"],
+            }
+        task = active_spec["task"]
+        if metric is not None and metric != active_spec["primary_metric"]:
+            return {
+                "error": "Requested metric conflicts with the active assurance specification.",
+                "expected_metric": active_spec["primary_metric"],
+            }
+        direction_aliases = {
+            "max": "maximize", "maximize": "maximize", "higher": "maximize",
+            "higher_is_better": "maximize", "min": "minimize", "minimize": "minimize",
+            "lower": "minimize", "lower_is_better": "minimize",
+        }
+        requested_direction = direction_aliases.get(
+            metric_direction.strip().lower()
+        ) if metric_direction is not None else None
+        if metric_direction is not None and requested_direction != active_spec["metric_direction"]:
+            return {
+                "error": "Requested metric direction conflicts with the active assurance specification.",
+                "expected_metric_direction": active_spec["metric_direction"],
+            }
+        metric = active_spec["primary_metric"]
+        metric_direction = active_spec["metric_direction"]
     split_metadata = None
     train_df = test_df = None
     if split_id:
@@ -253,6 +326,16 @@ def run_train(
     selected_task = policy.task
     selected_model = policy.model
     feature_columns = list(X_train.columns)
+    if active_spec:
+        confirmed = {
+            name for name, state in active_spec["feature_availability"].items()
+            if state["state"] == "confirmed"
+        }
+        feature_columns = [name for name in feature_columns if name in confirmed]
+        if not feature_columns:
+            return {"error": "Assurance specification has no confirmed model features.", "sid": sid}
+        X_train = X_train[feature_columns]
+        X_test = X_test[feature_columns]
     if selected_task == "classification" and y_train.nunique(dropna=True) < 2:
         return {"error": "Training split must contain at least two target classes."}
     cv_splitter = None

@@ -218,6 +218,30 @@ def save_assessment(assessment: AssuranceAssessment, db_path: str | Path | None 
         )
 
 
+def finalize_assessment(
+    sid: str, assessment_id: str, status: str, db_path: str | Path | None = None,
+) -> None:
+    if status not in {"ready_for_training", "blocked", "failed", "stale"}:
+        raise ValueError("final status must be ready_for_training, blocked, failed, or stale")
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT payload FROM assurance_assessments WHERE assessment_id=? AND sid=?",
+            (assessment_id, sid),
+        ).fetchone()
+        if not row:
+            raise ValueError("Assessment was not found in this session")
+        payload = json.loads(row["payload"])
+        if payload["status"] != "running":
+            raise ValueError("Only a running assessment can be finalized")
+        payload["status"] = status
+        assessment = AssuranceAssessment(**payload)
+        assessment.validate()
+        conn.execute(
+            "UPDATE assurance_assessments SET payload=? WHERE assessment_id=? AND sid=?",
+            (json.dumps(json_safe(payload)), assessment_id, sid),
+        )
+
+
 def save_evidence_ref(sid: str, evidence: EvidenceRef, db_path: str | Path | None = None) -> None:
     payload = _record_payload(evidence, EvidenceRef)
     with _connect(db_path) as conn:

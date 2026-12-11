@@ -128,3 +128,30 @@ def test_leakage_deep_creates_temporal_decision(tmp_path):
     assert result["sid"] == sid
     assert any(flag.get("decision_id") for flag in result["flags"])
     assert decisions["decisions"][0]["decision_type"] == "temporal_availability"
+
+
+def test_leakage_scope_respects_specified_features_and_confirmed_availability(tmp_path):
+    df = pd.DataFrame({
+        "event_date": ["2025-01-01", "2025-01-02", "2025-01-03", "2025-01-04"],
+        "unused_paid_date": ["2025-02-01", "2025-02-02", "2025-02-03", "2025-02-04"],
+        "feature": [1, 2, 3, 4], "target": [0, 1, 0, 1],
+    })
+    path = tmp_path / "scoped_leakage.csv"
+    df.to_csv(path, index=False)
+    sid = create_session(str(path), "target")
+
+    result = run_leakage_deep(
+        str(path), "target", sid=sid, features=["event_date"],
+        confirmed_features=["event_date"],
+    )
+    decisions = run_decisions(sid=sid)
+
+    availability_flags = [
+        flag for flag in result["flags"]
+        if flag["flag_type"] in {"post_outcome_name_signal", "temporal_feature_requires_lineage_check"}
+    ]
+    assert availability_flags
+    assert all(flag["column"] == "event_date" for flag in availability_flags)
+    assert all(flag["availability_confirmed_by_spec"] for flag in availability_flags)
+    assert not any(flag.get("decision_id") for flag in result["flags"])
+    assert decisions["decisions"] == []

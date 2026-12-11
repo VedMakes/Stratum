@@ -21,7 +21,8 @@ def _cramers_v_all_categories(x: pd.Series, y: pd.Series) -> float:
 
 
 def run_leakage_deep(
-    file: str, target: str, time_col: str | None = None, sid: str | None = None
+    file: str, target: str, time_col: str | None = None, sid: str | None = None,
+    features: list[str] | None = None, confirmed_features: list[str] | None = None,
 ) -> dict:
     df, error = load_csv(file, target)
     if error:
@@ -29,6 +30,12 @@ def run_leakage_deep(
     sid, error = ensure_session(sid, file, target)
     if error:
         return error
+    if features is not None:
+        invalid = sorted(set(features) - (set(df.columns) - {target}))
+        if invalid:
+            return {"error": f"Requested leakage features are absent or equal the target: {invalid}"}
+        df = df[list(dict.fromkeys(features)) + [target]]
+    confirmed_features = set(confirmed_features or [])
     y = df[target]
     flags = []
 
@@ -77,25 +84,29 @@ def run_leakage_deep(
             continue
         lowered = str(col).lower()
         if any(token in lowered for token in LEAK_NAMES):
-            decision_id = create_decision(
-                sid,
-                "temporal_availability",
-                f"Was column '{col}' available before prediction time?",
-                "If this column is recorded after the outcome, it can leak the target.",
-                column=str(col),
-                options=["available_before_prediction", "post_outcome", "unknown"],
-                safe_answers=["available_before_prediction"],
-                recommended="unknown",
-                blocking=True,
-                source="stratum_leakage_deep",
-            )
-            flags.append({
-                "flag_type": "post_outcome_name_signal",
-                "severity": "medium",
+            flag = {
+                "flag_type": "post_outcome_name_signal", "severity": "medium",
                 "column": str(col),
-                "decision_id": decision_id,
                 "reasoning": "Column name suggests data that may be recorded after the outcome.",
-            })
+            }
+            if col not in confirmed_features:
+                decision_id = create_decision(
+                    sid,
+                    "temporal_availability",
+                    f"Was column '{col}' available before prediction time?",
+                    "If this column is recorded after the outcome, it can leak the target.",
+                    column=str(col),
+                    options=["available_before_prediction", "post_outcome", "unknown"],
+                    safe_answers=["available_before_prediction"],
+                    recommended="unknown",
+                    blocking=True,
+                    source="stratum_leakage_deep",
+                )
+                flag["decision_id"] = decision_id
+                flag["reasoning"] += " Availability still needs user confirmation."
+            else:
+                flag["availability_confirmed_by_spec"] = True
+            flags.append(flag)
 
     feature_cols = [col for col in df.columns if col != target]
     if feature_cols:
@@ -112,25 +123,28 @@ def run_leakage_deep(
     datetime_cols = detect_datetime_columns(df)
     for col in datetime_cols:
         if col != target and (time_col is None or col != time_col):
-            decision_id = create_decision(
-                sid,
-                "temporal_availability",
-                f"Was datetime column '{col}' known before prediction time?",
-                "Datetime-like features are safe only if they are available at scoring time.",
-                column=col,
-                options=["available_before_prediction", "post_outcome", "unknown"],
-                safe_answers=["available_before_prediction"],
-                recommended="unknown",
-                blocking=True,
-                source="stratum_leakage_deep",
-            )
-            flags.append({
-                "flag_type": "temporal_feature_requires_lineage_check",
-                "severity": "medium",
+            flag = {
+                "flag_type": "temporal_feature_requires_lineage_check", "severity": "medium",
                 "column": col,
-                "decision_id": decision_id,
                 "reasoning": "Datetime-like feature should be confirmed as available before prediction time.",
-            })
+            }
+            if col not in confirmed_features:
+                decision_id = create_decision(
+                    sid,
+                    "temporal_availability",
+                    f"Was datetime column '{col}' known before prediction time?",
+                    "Datetime-like features are safe only if they are available at scoring time.",
+                    column=col,
+                    options=["available_before_prediction", "post_outcome", "unknown"],
+                    safe_answers=["available_before_prediction"],
+                    recommended="unknown",
+                    blocking=True,
+                    source="stratum_leakage_deep",
+                )
+                flag["decision_id"] = decision_id
+            else:
+                flag["availability_confirmed_by_spec"] = True
+            flags.append(flag)
 
     flags.sort(key=lambda item: {"critical": 3, "high": 2, "medium": 1}.get(item["severity"], 0), reverse=True)
     return json_safe({
