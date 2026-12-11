@@ -63,6 +63,8 @@ def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
     from stratum.tools.tool_join_check import run_join_check
     from stratum.tools.tool_label_quality import run_label_quality
     from stratum.tools.tool_leakage_deep import run_leakage_deep
+    from stratum.tools.tool_assurance import run_assurance_assess, run_assurance_plan
+    from stratum.tools.tool_profile import run_profile
     from stratum.data.splitter import run_split
 
     root = Path(bundle_dir)
@@ -100,6 +102,78 @@ def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
                 elif scenario_id in {"BA-05", "BA-07"}:
                     captured["tools"] = ["stratum_label_quality"]
                     result = run_label_quality(str(path), "target", min_class_count=5)
+                elif scenario_id == "BA-06":
+                    try:
+                        import imblearn.over_sampling
+                    except ImportError:
+                        captured["execution_status"] = "not_assessed"
+                        captured["reason"] = "Optional imbalanced-learn dependency is not installed."
+                        observations.append(captured)
+                        continue
+                    import pandas as pd
+                    from MLProj.statistical.logreg import LogRegModel
+
+                    captured["tools"] = ["MLProj.LogRegModel.cross_validate", "fold_local_resampling"]
+                    source_frame = pd.read_csv(path)
+                    X = source_frame[["entity_id", "feature"]]
+                    y = source_frame["target"]
+                    sampled_fold_rows = []
+                    original_smote = imblearn.over_sampling.SMOTE
+
+                    class RecordingSMOTE(original_smote):
+                        def fit_resample(self, X_fit, y_fit):
+                            row_ids = X_fit["entity_id"] if hasattr(X_fit, "columns") else X_fit[:, 0]
+                            sampled_fold_rows.append([int(value) for value in row_ids])
+                            return super().fit_resample(X_fit, y_fit)
+
+                    try:
+                        imblearn.over_sampling.SMOTE = RecordingSMOTE
+                        wrapper = LogRegModel(mode="Classifier", crossval=True, use_smote=True)
+                        prepared_X, prepared_y = wrapper._prepare_training_data(X, y)
+                        wrapper.set_loss_function("accuracy")
+                        wrapper.n_jobs = 1
+                        score = wrapper._cpu_cross_val_score(prepared_X, prepared_y, {}, wrapper.cv)
+                    finally:
+                        imblearn.over_sampling.SMOTE = original_smote
+                    full_ids = set(source_frame["entity_id"].astype(int))
+                    result = {
+                        "rows": len(source_frame), "fold_count": len(sampled_fold_rows),
+                        "resampler_fit_rows": [len(rows) for rows in sampled_fold_rows],
+                        "all_resampler_inputs_exclude_validation_rows": all(
+                            set(rows) < full_ids for rows in sampled_fold_rows
+                        ),
+                        "cv_score": float(score),
+                    }
+                elif scenario_id == "BA-09":
+                    import pandas as pd
+                    from stratum.data.splitter import run_split
+
+                    captured["tools"] = [
+                        "stratum_profile", "stratum_assurance_plan", "stratum_split",
+                        "stratum_assurance_assess",
+                    ]
+                    profile = run_profile(str(path), target="target")
+                    sid = profile["sid"]
+                    spec = {
+                        "experiment_id": "benchmark_stale_source", "version": 1,
+                        "objective": "Check source and split provenance",
+                        "task": "classification", "target_column": "target",
+                        "row_unit": "one row per fixture record", "prediction_time": "event_time",
+                        "feature_availability": {"feature": {"state": "confirmed"}},
+                        "split_policy": {"strategy": "stratified"},
+                        "primary_metric": "f1", "metric_direction": "maximize",
+                    }
+                    plan = run_assurance_plan(str(path), sid, spec)
+                    split = run_split(str(path), "target", mode="stratified", sid=sid)
+                    changed = pd.read_csv(path)
+                    changed["source_version"] = "after_split"
+                    changed.to_csv(path, index=False)
+                    result = {
+                        "plan": plan, "split": split,
+                        "assessment_after_source_change": run_assurance_assess(
+                            str(path), sid, split["split_id"],
+                        ),
+                    }
                 elif scenario_id == "BA-10":
                     captured["tools"] = ["stratum_create_decision", "stratum_next_action"]
                     sid = create_session(str(path), "target")
@@ -110,6 +184,57 @@ def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
                         safe_answers=["confirmed"], blocking=True,
                     )
                     result = {"created": decision, "next_action": run_next_action(sid=sid)}
+                elif scenario_id == "BA-11":
+                    from stratum.tools import tool_engineer
+
+                    captured["tools"] = ["stratum_engineer", "privacy_boundary"]
+                    outbound = {}
+                    original_call = tool_engineer.call_llm
+
+                    def capture_call(system, user, max_tokens=600):
+                        outbound.update({"system": system, "user": user, "max_tokens": max_tokens})
+                        return "[]"
+
+                    try:
+                        tool_engineer.call_llm = capture_call
+                        tool_result = tool_engineer.run_engineer(
+                            str(path), "target", "Inspect safe feature engineering opportunities.",
+                        )
+                    finally:
+                        tool_engineer.call_llm = original_call
+                    result = {"tool_result": tool_result, "outbound_payload": outbound}
+                elif scenario_id == "BA-12":
+                    import pandas as pd
+                    from stratum.data.splitter import file_sha256
+                    from stratum.session import save_run
+                    from stratum.tools.tool_compare import run_compare
+
+                    captured["tools"] = ["stratum_compare"]
+                    sid = create_session(str(path), "target")
+                    frame = pd.read_csv(path)
+                    variant = Path(temp) / "different_population.csv"
+                    frame.iloc[10:].to_csv(variant, index=False)
+
+                    class SavedRun:
+                        model_name = "random_forest"
+                        task = "classification"
+                        best_params = {}
+
+                    for model_id, dataset_path, holdout in (
+                        ("benchmark_a", path, "holdout_a"),
+                        ("benchmark_b", variant, "holdout_b"),
+                    ):
+                        save_run(
+                            sid, model_id, SavedRun(), {"accuracy": 0.7 if model_id.endswith("a") else 0.9},
+                            metadata={
+                                "model_name": "random_forest", "task": "classification",
+                                "target_col": "target", "dataset_path": str(dataset_path),
+                                "training_policy": {"selection": {"metric": "accuracy", "direction": "maximize"}},
+                                "split_metadata": {"test_row_fingerprint": holdout},
+                                "provenance": {"dataset": {"sha256": file_sha256(dataset_path)}, "target": "target"},
+                            },
+                        )
+                    result = run_compare("benchmark_a", "benchmark_b")
                 elif scenario_id == "BA-14":
                     captured["tools"] = ["stratum_join_check"]
                     result = run_join_check(str(path), str(fixtures / "fixture_14_join.csv"), "join_key")

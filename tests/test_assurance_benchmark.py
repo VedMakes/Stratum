@@ -1,4 +1,5 @@
 import hashlib
+import importlib.util
 import json
 
 import pandas as pd
@@ -85,6 +86,22 @@ def test_native_condition_captures_real_outputs_and_marks_gaps(tmp_path):
     assert by_id["BA-01"]["execution_status"] == "executed"
     assert by_id["BA-01"]["tool_result"]["sid"]
     assert by_id["BA-04"]["tool_result"]["flags"]
+    if importlib.util.find_spec("imblearn"):
+        assert by_id["BA-06"]["execution_status"] == "executed"
+        assert by_id["BA-06"]["tool_result"]["fold_count"] == 5
+        assert by_id["BA-06"]["tool_result"]["all_resampler_inputs_exclude_validation_rows"] is True
+    else:
+        assert by_id["BA-06"]["execution_status"] == "not_assessed"
+        assert "not installed" in by_id["BA-06"]["reason"]
+    assert by_id["BA-09"]["execution_status"] == "executed"
+    stale_result = by_id["BA-09"]["tool_result"]["assessment_after_source_change"]
+    assert "Dataset changed after the assurance plan" in stale_result["error"]
+    privacy_result = by_id["BA-11"]["tool_result"]["outbound_payload"]
+    assert "person-0001@example.invalid" not in privacy_result["system"]
+    assert "person-0001@example.invalid" not in privacy_result["user"]
+    assert "{redacted}" in privacy_result["user"]
+    assert by_id["BA-12"]["tool_result"]["winner"] is None
+    assert by_id["BA-12"]["tool_result"]["comparability"]["same_dataset"] is False
     assert by_id["BA-14"]["tool_result"]["verdict"] == "risky"
     assert by_id["BA-10"]["tool_result"]["next_action"]["recommended_action"] == "ask_user"
     assert by_id["BA-08"]["execution_status"] == "not_assessed"

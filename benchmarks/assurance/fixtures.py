@@ -39,6 +39,7 @@ def _frame(scenario_id: str, seed: int) -> pd.DataFrame:
     elif scenario_id == "BA-06":
         frame["fold"] = np.arange(n) % 5
         frame["is_synthetic_resample"] = False
+        frame["target"] = np.where(np.arange(n) < n - 12, 0, 1)
     elif scenario_id == "BA-07":
         frame["target"] = np.where(np.arange(n) < n - 2, 0, 1)
     elif scenario_id == "BA-08":

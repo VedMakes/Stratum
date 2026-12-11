@@ -15,7 +15,7 @@ class Result:
     best_params = {"n_estimators": 10}
 
 
-def _save(sid, model_id, accuracy):
+def _save(sid, model_id, accuracy, dataset_sha="sha256:dataset", test_fingerprint="holdout:1"):
     save_run(sid, model_id, Result(), {
         "accuracy": accuracy, "per_class": {"1": {"f1": accuracy}},
     }, metadata={
@@ -24,6 +24,8 @@ def _save(sid, model_id, accuracy):
         "feature_names": ["x"], "feature_dtypes": {"x": "float64"},
         "preprocessing": {"steps": [{"name": "model", "class": "RandomForestClassifier"}]},
         "target_col": "target", "artifact_path": f"/tmp/{model_id}.joblib",
+        "split_metadata": {"test_row_fingerprint": test_fingerprint},
+        "provenance": {"dataset": {"sha256": dataset_sha}, "target": "target"},
     })
 
 
@@ -61,18 +63,38 @@ def test_compare_honors_persisted_selection_metric():
     save_run(sid, "accuracy_choice", Result(), {"accuracy": .9, "f1_weighted": .4}, metadata={
         "model_name": "random_forest", "task": "classification",
         "training_policy": {"selection": {"metric": "accuracy", "direction": "maximize"}},
-        "top_features": [], "best_params": {},
+        "top_features": [], "best_params": {}, "target_col": "target",
+        "split_metadata": {"test_row_fingerprint": "same_holdout"},
+        "provenance": {"dataset": {"sha256": "same_dataset"}, "target": "target"},
     })
     save_run(sid, "f1_choice", Result(), {"accuracy": .7, "f1_weighted": .8}, metadata={
         "model_name": "random_forest", "task": "classification",
         "training_policy": {"selection": {"metric": "accuracy", "direction": "maximize"}},
-        "top_features": [], "best_params": {},
+        "top_features": [], "best_params": {}, "target_col": "target",
+        "split_metadata": {"test_row_fingerprint": "same_holdout"},
+        "provenance": {"dataset": {"sha256": "same_dataset"}, "target": "target"},
     })
 
     comparison = run_compare("accuracy_choice", "f1_choice")
 
     assert comparison["winner"] == "a"
     assert "accuracy" in comparison["narrative"]
+
+
+def test_compare_refuses_winner_for_different_dataset_or_holdout():
+    sid = create_session("/tmp/incompatible.csv", "target")
+    _save(sid, "same_scope", .7)
+    _save(sid, "different_data", .9, dataset_sha="sha256:other")
+    _save(sid, "different_holdout", .95, test_fingerprint="holdout:other")
+
+    different_data = run_compare("same_scope", "different_data")
+    different_holdout = run_compare("same_scope", "different_holdout")
+
+    assert different_data["winner"] is None
+    assert different_data["metric_delta"] is None
+    assert different_data["comparability"]["same_dataset"] is False
+    assert different_holdout["winner"] is None
+    assert different_holdout["comparability"]["same_holdout"] is False
 
 
 def test_export_is_blocked_by_unresolved_domain_decision(tmp_path):
