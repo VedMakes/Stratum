@@ -80,3 +80,11 @@ def test_final_evaluation_requires_frozen_unused_data_and_is_single_use(tmp_path
     assert len(status["evaluation_uses"]) == 2
     assert len(status["candidate_freezes"]) == 2
     assert len(report["evaluation_uses"]) == 2
+    from stratum.html_report import render_report_html
+
+    rendered = render_report_html(report)
+    assert "Evaluation and candidate usage" in rendered
+    assert all(use["use_id"] in rendered for use in report["evaluation_uses"])
+    assert all(freeze["freeze_id"] in rendered for freeze in report["candidate_freezes"])
+    assert "Artifact index" in rendered
+    assert all(artifact["artifact_id"] in rendered for artifact in report["artifacts"])

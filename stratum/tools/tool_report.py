@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from ..common import json_safe
 from ..claims import build_claim_register
-from ..session import get_artifacts, get_decisions, get_flags, get_journal
+from ..session import (
+    get_artifacts, get_decisions, get_experiment_specs, get_flags, get_journal,
+)
 from .tool_status import run_status
 
 
@@ -37,6 +39,16 @@ def run_report(sid: str | None = None, file: str | None = None) -> dict:
         }
         for kind, artifact in latest.items()
     }
+    artifact_index = [
+        {
+            "artifact_id": artifact["artifact_id"],
+            "kind": artifact["kind"],
+            "model_id": artifact["model_id"],
+            "path": artifact["path"],
+            "created_at": artifact["created_at"],
+        }
+        for artifact in artifacts
+    ]
     recommended_next_actions = []
     if "validation" not in latest and status.get("best_model"):
         recommended_next_actions.append("Run stratum_validate on a labeled holdout or recent production sample.")
@@ -81,11 +93,14 @@ def run_report(sid: str | None = None, file: str | None = None) -> dict:
             for run in status["runs"] if run.get("change_from_previous")
         ],
         "engineered_features": status["engineered_features"],
+        "artifacts": artifact_index,
         "diagnostics": diagnostics,
+        "experiment_specs": get_experiment_specs(status["sid"]),
         "evaluation_uses": status.get("evaluation_uses", []),
         "candidate_freezes": status.get("candidate_freezes", []),
         "provider_health_checks": status.get("provider_health_checks", []),
         "assurance": status.get("assurance", {}),
+        "source_freshness": status.get("source_freshness", {}),
         "recommended_next_actions": recommended_next_actions,
     }
     report["claim_register"] = build_claim_register(report)

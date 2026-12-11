@@ -230,6 +230,22 @@ def test_assurance_assess_executes_checks_and_binds_approval_to_split(tmp_path):
         == result["checks"]["pandera_data_contract"]["status"]
     )
     assert report["assurance"]["assessments"][-1]["assessment_id"] == result["assessment_id"]
+    assert report["experiment_specs"][-1]["experiment_id"] == result["experiment_id"]
+    assert report["experiment_specs"][-1]["version"] == result["spec_version"]
+    assert report["assurance"]["findings"]
+    assert report["assurance"]["evidence"]
+    assert report["provider_health_checks"]
+    assert any(item["artifact_id"] for item in report["artifacts"])
+    from stratum.html_report import render_report_html
+
+    rendered = render_report_html(report)
+    for section in (
+        "Experiment specifications", "Assurance assessments and normalized evidence",
+        "Provider status", "Evaluation and candidate usage", "Artifact index",
+    ):
+        assert section in rendered
+    assert result["assessment_id"] in rendered
+    assert result["experiment_id"] in rendered
     evidence_path = Path(urlparse(records["evidence"][0]["uri"]).path)
     assert evidence_path.is_file()
     assert hashlib.sha256(evidence_path.read_bytes()).hexdigest() == records["evidence"][0]["sha256"]

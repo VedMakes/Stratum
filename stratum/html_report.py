@@ -62,6 +62,17 @@ def render_report_html(report: dict) -> str:
             "resolved_flags": report.get("resolved_flags", []),
             "decisions": report.get("decisions", []),
         })),
+        _section("Experiment specifications", _pre(report.get("experiment_specs", []))),
+        _section("Assurance assessments and normalized evidence", _pre({
+            "assurance": report.get("assurance", {}),
+            "source_freshness": report.get("source_freshness", {}),
+        })),
+        _section("Provider status", _pre(report.get("provider_health_checks", []))),
+        _section("Evaluation and candidate usage", _pre({
+            "evaluation_uses": report.get("evaluation_uses", []),
+            "candidate_freezes": report.get("candidate_freezes", []),
+        })),
+        _section("Artifact index", _pre(report.get("artifacts", []))),
         _section("Diagnostic artifacts", _pre(report.get("diagnostics", {}))),
         _section("Workflow trace references", _pre(report.get("workflow_traces", []))),
         _section("Run evaluation, explainability, and provenance", "".join(evidence)),
