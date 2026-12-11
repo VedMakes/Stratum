@@ -3,6 +3,8 @@ import shutil
 import subprocess
 from types import SimpleNamespace
 
+import pytest
+
 from stratum.integrations import dvc_lineage
 from stratum.integrations.dvc_lineage import DvcDatasetLineageProvider
 from stratum.data.splitter import file_sha256
@@ -196,6 +198,61 @@ def test_dvc_status_timeout_is_unavailable_not_clean(tmp_path, monkeypatch):
 
     assert result["dvc"]["status"] == "not_assessed"
     assert result["dvc"]["pipeline_status"] == {"status": "unavailable", "reason": "timeout"}
+
+
+@pytest.mark.skipif(shutil.which("dvc") is None, reason="DVC CLI is optional and not installed")
+def test_real_dvc_cli_detects_changed_dependency_without_remote(tmp_path):
+    root = tmp_path / "DVC project with spaces"
+    root.mkdir()
+    dvc = shutil.which("dvc")
+    assert dvc is not None
+
+    def run_dvc(*args):
+        subprocess.run(
+            [dvc, *args], cwd=root, capture_output=True, text=True,
+            check=True, timeout=90,
+        )
+
+    run_dvc("init", "--no-scm")
+    run_dvc("config", "core.analytics", "false")
+    dataset = root / "customer file.csv"
+    dataset.write_text("value\n1\n", encoding="utf-8")
+    (root / "generate.py").write_text(
+        "from pathlib import Path\n"
+        "value = Path('customer file.csv').read_text(encoding='utf-8')\n"
+        "Path('generated.csv').write_text(value, encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (root / "dvc.yaml").write_text(
+        "stages:\n"
+        "  generate:\n"
+        "    cmd: python generate.py\n"
+        "    deps:\n"
+        "      - customer file.csv\n"
+        "      - generate.py\n"
+        "    outs:\n"
+        "      - generated.csv\n",
+        encoding="utf-8",
+    )
+    run_dvc("repro")
+
+    provider = DvcDatasetLineageProvider()
+    clean = provider.inspect(dataset)
+
+    assert clean["dvc"]["status"] == "executed"
+    assert clean["dvc"]["pipeline_status"]["interpretation"] == "no_changes_reported"
+    assert clean["dvc"]["data_status"]["interpretation"] == "no_changes_reported"
+    assert any(
+        item["metadata_file"] == "dvc.lock" and item["kind"] == "deps"
+        and item["repository_path"] == "customer file.csv"
+        for item in clean["dvc"]["content_hashes"]["references"]
+    )
+
+    dataset.write_text("value\n2\n", encoding="utf-8")
+    stale = provider.inspect(dataset)
+
+    assert stale["dvc"]["status"] == "executed"
+    assert stale["dvc"]["pipeline_status"]["interpretation"] == "changes_detected"
 
 
 def test_lineage_tool_binds_repository_snapshot_to_session_dataset(tmp_path, monkeypatch):
