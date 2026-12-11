@@ -340,7 +340,9 @@ SQLite; on POSIX systems, the database file is restricted to the current OS user
    `STRATUM_MLFLOW_TRACKING_URI` opts into a configured tracking backend;
    `STRATUM_MLFLOW_ARTIFACT_ROOT` can select its artifact root. A remote URI
    receives the model artifact plus run metadata, so review that destination's
-   data/privacy policy before configuring it. `stratum_status` and
+   data/privacy policy before configuring it. Tracking metadata includes a
+   digest of the model/artifact identity and credential-stripped backend and
+   artifact destination; it does not echo URI credentials. `stratum_status` and
    `stratum_report` expose the MLflow run and artifact references. If the local
    model file is missing or fails its hash check, Stratum can recover the
    recorded MLflow artifact only after its bytes match the saved provenance

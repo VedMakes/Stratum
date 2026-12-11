@@ -6,6 +6,7 @@ import os
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 from ..common import stratum_home
 from ..data.splitter import file_sha256
@@ -14,6 +15,27 @@ from ..data.splitter import file_sha256
 class MLflowTrackingProvider:
     name = "mlflow"
     capability = "tracking"
+
+    @staticmethod
+    def _configuration_digest(
+        model_id: str, artifact_sha256: str, tracking_uri: str,
+        uri_type: str, artifact_root: str,
+    ) -> str:
+        parsed = urlsplit(tracking_uri)
+        safe_netloc = parsed.hostname or ""
+        if parsed.port is not None:
+            safe_netloc += f":{parsed.port}"
+        safe_uri = urlunsplit((parsed.scheme, safe_netloc, parsed.path, "", ""))
+        identity = {
+            "model_id": model_id,
+            "artifact_sha256": artifact_sha256,
+            "tracking_uri": safe_uri,
+            "tracking_uri_type": uri_type,
+            "artifact_root": artifact_root,
+        }
+        return hashlib.sha256(
+            json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
 
     def _configuration(self) -> tuple[str, str, str]:
         configured_uri = os.environ.get("STRATUM_MLFLOW_TRACKING_URI")
@@ -50,21 +72,21 @@ class MLflowTrackingProvider:
                 "error": None,
             }
 
-        model_file = Path(model_path).expanduser().resolve()
-        if not model_file.is_file():
-            return self._failure(
-                provider_version, started_at, "Model artifact is unavailable.", "misconfigured"
-            )
-        artifact_sha256 = file_sha256(str(model_file))
-        identity = {"model_id": model_id, "artifact_sha256": artifact_sha256}
-        configuration_digest = hashlib.sha256(
-            json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest()
-
+        configuration_digest = None
         try:
+            model_file = Path(model_path).expanduser().resolve()
+            if not model_file.is_file():
+                return self._failure(
+                    provider_version, started_at,
+                    "Model artifact is unavailable.", "misconfigured",
+                )
+            artifact_sha256 = file_sha256(str(model_file))
             from mlflow.tracking import MlflowClient
 
             tracking_uri, uri_type, artifact_root = self._configuration()
+            configuration_digest = self._configuration_digest(
+                model_id, artifact_sha256, tracking_uri, uri_type, artifact_root,
+            )
             client = MlflowClient(tracking_uri=tracking_uri)
             experiment = client.get_experiment_by_name("Stratum")
             experiment_id = (

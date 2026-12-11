@@ -37,6 +37,7 @@ def test_mlflow_logs_run_and_model_artifact_idempotently(tmp_path, monkeypatch):
     assert repeated["status"] == "executed"
     assert repeated["idempotent"] is True
     assert first["run_id"] == repeated["run_id"]
+    assert first["configuration_digest"] == repeated["configuration_digest"]
     assert first["model_uri"].endswith("/model/model.joblib")
     client = MlflowClient(tracking_uri=uri)
     saved = client.get_run(first["run_id"])
@@ -48,6 +49,56 @@ def test_mlflow_logs_run_and_model_artifact_idempotently(tmp_path, monkeypatch):
     ).hexdigest()
     manifest_path = client.download_artifacts(first["run_id"], "stratum/run_manifest.json")
     assert json.loads(Path(manifest_path).read_text(encoding="utf-8"))["dataset_sha256"] == "abc"
+
+
+def test_mlflow_configuration_digest_distinguishes_tracking_destinations(tmp_path, monkeypatch):
+    pytest.importorskip("mlflow")
+    import joblib
+    from sklearn.dummy import DummyClassifier
+
+    model_path = tmp_path / "model.joblib"
+    joblib.dump(DummyClassifier(strategy="most_frequent"), model_path)
+    provider = MLflowTrackingProvider()
+    digests = []
+    for name in ("first", "second"):
+        monkeypatch.setenv(
+            "STRATUM_MLFLOW_TRACKING_URI",
+            f"sqlite:///{(tmp_path / f'{name}.db').resolve()}",
+        )
+        monkeypatch.setenv("STRATUM_MLFLOW_ARTIFACT_ROOT", str(tmp_path / f"{name}-artifacts"))
+        result = provider.log_run(
+            model_id="same_model_id", model_path=str(model_path), metrics={"accuracy": .7},
+            parameters={}, tags={}, manifest={"dataset_sha256": "data"},
+        )
+        assert result["status"] == "executed"
+        digests.append(result["configuration_digest"])
+
+    assert digests[0] != digests[1]
+
+
+def test_mlflow_missing_artifact_is_typed_as_misconfigured(tmp_path, monkeypatch):
+    pytest.importorskip("mlflow")
+    result = MLflowTrackingProvider().log_run(
+        model_id="missing_artifact", model_path=str(tmp_path / "missing.joblib"),
+        metrics={}, parameters={}, tags={}, manifest={},
+    )
+
+    assert result["status"] == "misconfigured"
+    assert result["error"] == "Model artifact is unavailable."
+
+
+def test_mlflow_configuration_digest_excludes_uri_credentials_and_query_secrets():
+    digest = MLflowTrackingProvider._configuration_digest
+    first = digest(
+        "model", "artifact", "https://alice:secret-a@example.test/tracking?token=secret-a",
+        "configured", "s3://bucket/artifacts",
+    )
+    second = digest(
+        "model", "artifact", "https://bob:secret-b@example.test/tracking?token=secret-b",
+        "configured", "s3://bucket/artifacts",
+    )
+
+    assert first == second
 
 
 def test_missing_mlflow_is_reported_as_not_installed(monkeypatch, tmp_path):
