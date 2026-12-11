@@ -162,7 +162,15 @@ def _db_path(db_path: str | Path | None = None) -> Path:
 def _connect(db_path: str | Path | None = None) -> sqlite3.Connection:
     path = _db_path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    conn = sqlite3.connect(path)
+    timeout_value = os.environ.get("STRATUM_SQLITE_BUSY_TIMEOUT_MS", "15000")
+    try:
+        busy_timeout_ms = int(timeout_value)
+    except ValueError as exc:
+        raise ValueError("STRATUM_SQLITE_BUSY_TIMEOUT_MS must be a non-negative integer") from exc
+    if busy_timeout_ms < 0:
+        raise ValueError("STRATUM_SQLITE_BUSY_TIMEOUT_MS must be a non-negative integer")
+    conn = sqlite3.connect(path, timeout=busy_timeout_ms / 1000)
+    conn.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
     if os.name == "posix":
         try:
             path.chmod(0o600)

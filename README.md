@@ -262,7 +262,10 @@ labeled identifiers are redacted, but heuristic redaction cannot recognize
 every sensitive value. Review prompts before using an external provider and
 follow that provider's data-handling policy. Session text is stored locally in
 SQLite; on POSIX systems, the database file is restricted to the current OS user
-(owner read/write).
+(owner read/write). Multiple local MCP processes can share the database;
+SQLite writer contention waits up to 15 seconds by default. Set
+`STRATUM_SQLITE_BUSY_TIMEOUT_MS` to tune that wait. This is local SQLite
+coordination, not a distributed database or high-availability deployment.
 
 ## Agent Workflow
 

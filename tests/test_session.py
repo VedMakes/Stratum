@@ -1,12 +1,14 @@
 import sqlite3
 import stat
 import os
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 
 import pytest
 
 from stratum.session import (
     _connect, create_session, finalize_assessment, get_artifacts, get_resolved_flags, get_run, get_session,
-    resolve_flag, save_artifact, save_flag, save_run,
+    get_journal, log_event, resolve_flag, save_artifact, save_flag, save_run,
 )
 from stratum.assurance import (
     AssuranceAssessment, CandidateFreeze, EvaluationUse, EvidenceRef, ExperimentSpec,
@@ -95,6 +97,35 @@ def test_session_database_is_owner_only(tmp_path):
         pass
 
     assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
+
+
+def test_multiple_processes_can_write_to_shared_session_database(tmp_path, monkeypatch):
+    db_path = tmp_path / "shared" / "sessions.db"
+    monkeypatch.setenv("STRATUM_SQLITE_BUSY_TIMEOUT_MS", "15000")
+    sid = create_session("/tmp/shared.csv", "target", db_path=db_path)
+    context = multiprocessing.get_context("spawn")
+
+    with ProcessPoolExecutor(max_workers=6, mp_context=context) as pool:
+        futures = [
+            pool.submit(
+                log_event, sid, "tool", "concurrent_write", f"event {index}",
+                {"index": index}, str(db_path),
+            )
+            for index in range(18)
+        ]
+        event_ids = [future.result(timeout=30) for future in futures]
+
+    saved = get_journal(sid, event_type="concurrent_write", limit=100, db_path=db_path)
+    assert len(set(event_ids)) == 18
+    assert len(saved) == 18
+    assert {item["payload"]["index"] for item in saved} == set(range(18))
+
+
+def test_sqlite_busy_timeout_configuration_is_validated(tmp_path, monkeypatch):
+    monkeypatch.setenv("STRATUM_SQLITE_BUSY_TIMEOUT_MS", "not-a-number")
+
+    with pytest.raises(ValueError, match="STRATUM_SQLITE_BUSY_TIMEOUT_MS"):
+        _connect(tmp_path / "invalid-timeout.db")
 
 
 def _spec(sid, version=1):
