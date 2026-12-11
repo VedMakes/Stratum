@@ -646,6 +646,7 @@ def run_train(
             "feature_dtypes": metadata["feature_dtypes"],
             "dataset_sha256": (provenance.get("dataset") or {}).get("sha256"),
             "artifact_sha256": (provenance.get("artifact") or {}).get("sha256"),
+            "environment": provenance.get("environment"),
             "split": {
                 "id": split_metadata.get("split_id"),
                 "strategy": split_metadata.get("strategy"),

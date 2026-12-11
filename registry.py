@@ -28,6 +28,7 @@ class ModelSpec:
     aliases: tuple[str, ...] = ()
     description: str = ""
     optional_extra: str | None = None
+    distribution: str = "scikit-learn"
 
     def load_class(self):
         try:
@@ -59,6 +60,7 @@ MODEL_SPECS = {
         aliases=("xgb",),
         description="Gradient boosting for high-performing tabular models.",
         optional_extra="xgboost",
+        distribution="xgboost",
     ),
     "lightgbm": ModelSpec(
         name="lightgbm",
@@ -68,6 +70,7 @@ MODEL_SPECS = {
         aliases=("lgbm", "lgb"),
         description="Fast gradient boosting for larger tabular datasets.",
         optional_extra="lightgbm",
+        distribution="lightgbm",
     ),
     "catboost": ModelSpec(
         name="catboost",
@@ -77,6 +80,7 @@ MODEL_SPECS = {
         aliases=("cat",),
         description="Gradient boosting with good categorical-feature handling.",
         optional_extra="catboost",
+        distribution="catboost",
     ),
     "svm": ModelSpec(
         name="svm",

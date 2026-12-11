@@ -610,10 +610,12 @@ with `STRATUM_DB_PATH`.
 Each trained run records a versioned provenance manifest: source CSV hash and
 frame fingerprint, schema, target/features, split and selection protocol,
 hyperparameters, preprocessing pipeline, decision IDs, environment versions,
-and the fitted artifact checksum. Prediction and evaluation verify the
-recorded artifact path and SHA-256 before deserialization; incompatible library
-versions produce warnings. Older runs without verifiable provenance are not
-loaded and must be retrained.
+the selected estimator's distribution/version, and the fitted artifact
+checksum. Prediction and evaluation verify the recorded artifact path and
+SHA-256 before deserialization. Changed or unavailable estimator versions are
+reported as warnings or not assessed; artifact integrity failures still block
+deserialization. Older provenance remains readable, but runs without verifiable
+artifact provenance must be retrained.
 
 Joblib deserialization can execute code. Stratum only supports artifacts created
 by its local training workflow; never register or load a `.joblib` file from an

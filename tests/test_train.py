@@ -73,6 +73,12 @@ def test_train_uses_holdout_and_persists(binary_csv, monkeypatch, tmp_path):
     })()
     monkeypatch.setattr(tool_train, "core_train", lambda: fake_train)
     monkeypatch.setattr(tool_train, "core_policy", lambda: lambda *args, **kwargs: policy)
+
+    def capture_tracking(self, **kwargs):
+        seen["tracking_manifest"] = kwargs["manifest"]
+        return {"provider": "mlflow", "status": "skipped_disabled"}
+
+    monkeypatch.setattr(tool_train.MLflowTrackingProvider, "log_run", capture_tracking)
     split = run_split(str(binary_csv), "target", mode="stratified")
     data = pd.read_csv(binary_csv)
     left_path, right_path = tmp_path / "join-left.csv", tmp_path / "join-right.csv"
@@ -103,7 +109,7 @@ def test_train_uses_holdout_and_persists(binary_csv, monkeypatch, tmp_path):
     assert saved_run["evaluation"]["operational"]["training_wall_seconds"] >= 0
     assert saved_run["evaluation"]["operational"]["inference_timing"]["median_ms_per_row"] >= 0
     provenance = saved_run["provenance"]
-    assert provenance["schema_version"] == 2
+    assert provenance["schema_version"] == 3
     assert provenance["dataset"]["sha256"]
     assert provenance["dataset"]["frame_fingerprint"]
     assert provenance["dataset"]["columns"]["target"]["dtype"]
@@ -111,6 +117,9 @@ def test_train_uses_holdout_and_persists(binary_csv, monkeypatch, tmp_path):
     assert provenance["artifact"]["sha256"]
     assert provenance["artifact"]["size_bytes"] > 0
     assert provenance["environment"]["python"]
+    assert provenance["environment"]["selected_estimator"]["distribution"] == "scikit-learn"
+    assert provenance["environment"]["selected_estimator"]["version"]
+    assert seen["tracking_manifest"]["environment"] == provenance["environment"]
     assert "f1" in provenance["metric_definitions"]
     assert provenance["lineage"] == {
         "source_run_id": None,

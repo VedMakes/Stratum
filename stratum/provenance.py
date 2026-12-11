@@ -13,7 +13,7 @@ import pandas as pd
 from .data.splitter import file_sha256, frame_fingerprint
 
 
-PROVENANCE_SCHEMA_VERSION = 2
+PROVENANCE_SCHEMA_VERSION = 3
 ARTIFACT_SCHEMA_VERSION = 1
 
 METRIC_DEFINITIONS = {
@@ -33,11 +33,12 @@ METRIC_DEFINITIONS = {
 }
 
 
-def environment_snapshot() -> dict:
+def environment_snapshot(model_name: str | None = None) -> dict:
     distributions = {
         "mlproj": "mlproj",
         "numpy": "numpy",
         "pandas": "pandas",
+        "scipy": "scipy",
         "scikit_learn": "scikit-learn",
         "joblib": "joblib",
         "optuna": "optuna",
@@ -48,7 +49,38 @@ def environment_snapshot() -> dict:
             versions[key] = importlib.metadata.version(distribution)
         except importlib.metadata.PackageNotFoundError:
             versions[key] = None
-    return {"python": sys.version.split()[0], "platform": platform.platform(), "packages": versions}
+
+    selected_estimator = None
+    if model_name:
+        from MLProj.registry import get_model_spec
+
+        try:
+            spec = get_model_spec(model_name)
+        except ValueError:
+            selected_estimator = {
+                "name": model_name,
+                "distribution": None,
+                "version": None,
+                "status": "distribution_unregistered",
+            }
+        else:
+            try:
+                estimator_version = importlib.metadata.version(spec.distribution)
+            except importlib.metadata.PackageNotFoundError:
+                estimator_version = None
+            selected_estimator = {
+                "name": spec.name,
+                "distribution": spec.distribution,
+                "version": estimator_version,
+                "status": "version_recorded" if estimator_version else "version_unavailable",
+            }
+
+    return {
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "packages": versions,
+        "selected_estimator": selected_estimator,
+    }
 
 
 def artifact_record(path: str | Path) -> dict:
@@ -108,7 +140,7 @@ def verify_run_artifact(run: dict) -> dict:
     record = provenance.get("artifact") or {}
     path = Path(run.get("artifact_path") or "").expanduser()
     if (
-        provenance.get("schema_version") not in {1, PROVENANCE_SCHEMA_VERSION}
+        provenance.get("schema_version") not in {1, 2, PROVENANCE_SCHEMA_VERSION}
         or record.get("schema_version") != ARTIFACT_SCHEMA_VERSION
         or not record.get("sha256")
     ):
@@ -143,19 +175,49 @@ def verify_run_artifact(run: dict) -> dict:
             return {"error": "Recovered MLflow model artifact failed its provenance checksum."}
         recovered = True
 
-    current = environment_snapshot()
     saved = provenance.get("environment") or {}
+    saved_model = provenance.get("model") or {}
+    model_name = saved_model.get("name") or run.get("model_name")
+    current = environment_snapshot(model_name=model_name)
     package_warnings = [
         f"{name} version differs from the training environment ({saved_version} vs {current['packages'].get(name)})."
         for name, saved_version in (saved.get("packages") or {}).items()
         if saved_version and current["packages"].get(name) and saved_version != current["packages"].get(name)
     ]
     warnings = list(package_warnings)
+    if model_name:
+        saved_estimator = saved.get("selected_estimator")
+        current_estimator = current.get("selected_estimator")
+        if not saved_estimator:
+            warnings.append(
+                "Selected estimator version was not recorded by this provenance schema; "
+                "runtime compatibility is not assessed."
+            )
+        elif not current_estimator or current_estimator.get("status") != "version_recorded":
+            warnings.append(
+                "Selected estimator version is unavailable in the current environment; "
+                "runtime compatibility is not assessed."
+            )
+        elif saved_estimator.get("version") is None:
+            warnings.append(
+                "Selected estimator version was unavailable when the model was trained; "
+                "runtime compatibility is not assessed."
+            )
+        elif (
+            saved_estimator.get("distribution") != current_estimator.get("distribution")
+            or saved_estimator.get("version") != current_estimator.get("version")
+        ):
+            warnings.append(
+                "Selected estimator distribution/version differs from the training environment "
+                f"({saved_estimator.get('distribution')} {saved_estimator.get('version')} vs "
+                f"{current_estimator.get('distribution')} {current_estimator.get('version')})."
+            )
     if recovered:
         warnings.append("Verified model artifact was recovered from its recorded MLflow run.")
     if saved.get("python") and saved["python"].split(".")[:2] != current["python"].split(".")[:2]:
         warnings.append(
-            f"Python version differs from the training environment ({saved['python']} vs {current['python']})."
+            "Python version differs from the training environment "
+            f"({saved['python']} vs {current['python']})."
         )
     return {"warnings": warnings, "artifact_path": str(resolved)}
 
@@ -218,7 +280,7 @@ def build_run_provenance(
             "best_params": best_params,
             "preprocessing_pipeline": preprocessing,
         },
-        "environment": environment_snapshot(),
+        "environment": environment_snapshot(model_name=model_name),
         "artifact": artifact_record(artifact),
         "lineage": {
             "source_run_id": None,
