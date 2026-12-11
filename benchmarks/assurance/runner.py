@@ -275,8 +275,19 @@ def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
                         )
                     result = run_compare("benchmark_a", "benchmark_b")
                 elif scenario_id == "BA-14":
+                    import pandas as pd
+
                     captured["tools"] = ["stratum_join_check"]
-                    result = run_join_check(str(path), str(fixtures / "fixture_14_join.csv"), "join_key")
+                    right_path = fixtures / "fixture_14_join.csv"
+                    joined_path = Path(temp) / "joined_training_data.csv"
+                    pd.read_csv(path).merge(
+                        pd.read_csv(right_path), on="join_key", how="left"
+                    ).to_csv(joined_path, index=False)
+                    sid = create_session(str(joined_path), "target")
+                    result = run_join_check(
+                        str(path), str(right_path), "join_key", target="target",
+                        output_file=str(joined_path), sid=sid,
+                    )
                 elif scenario_id == "BA-15":
                     from stratum.data.splitter import file_sha256
                     from stratum.session import save_run

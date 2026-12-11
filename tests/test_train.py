@@ -4,6 +4,7 @@ import pandas as pd
 from stratum.session import create_session, get_run
 from stratum.data.splitter import run_split
 from stratum.tools import tool_train
+from stratum.tools.tool_join_check import run_join_check
 from stratum.tools.tool_train import _baseline_evaluation
 
 
@@ -51,7 +52,7 @@ class FakeResult:
         return {"steps": [{"name": "model", "class": "FakeEstimator"}]}
 
 
-def test_train_uses_holdout_and_persists(binary_csv, monkeypatch):
+def test_train_uses_holdout_and_persists(binary_csv, monkeypatch, tmp_path):
     seen = {}
 
     def fake_train(task, model, X, y, **kwargs):
@@ -73,6 +74,15 @@ def test_train_uses_holdout_and_persists(binary_csv, monkeypatch):
     monkeypatch.setattr(tool_train, "core_train", lambda: fake_train)
     monkeypatch.setattr(tool_train, "core_policy", lambda: lambda *args, **kwargs: policy)
     split = run_split(str(binary_csv), "target", mode="stratified")
+    data = pd.read_csv(binary_csv)
+    left_path, right_path = tmp_path / "join-left.csv", tmp_path / "join-right.csv"
+    data.drop(columns="target").to_csv(left_path, index=False)
+    data[["customer_id", "target"]].to_csv(right_path, index=False)
+    join_check = run_join_check(
+        str(left_path), str(right_path), "customer_id", target="target",
+        output_file=str(binary_csv), sid=split["sid"],
+    )
+    assert join_check["output_binding"]["exact_match"] is True
     result = tool_train.run_train(
         str(binary_csv), "target", model="rf", task="auto",
         sid=split["sid"], split_id=split["split_id"], metric="f1", metric_direction="max",
@@ -107,6 +117,16 @@ def test_train_uses_holdout_and_persists(binary_csv, monkeypatch):
         "parent_model_id": None,
         "parent_artifact_sha256": None,
         "decision_ids": [],
+        "join_checks": [{
+            "artifact_id": provenance["lineage"]["join_checks"][0]["artifact_id"],
+            "output_binding": join_check["output_binding"],
+            "verdict": "risky",
+            "issues": join_check["issues"],
+            "source_states": [
+                {"side": "left", "path": str(left_path.resolve()), "state": "unchanged"},
+                {"side": "right", "path": str(right_path.resolve()), "state": "unchanged"},
+            ],
+        }],
     }
     assert "Holdout has only" in saved_run["evaluation"]["warnings"][0]
 

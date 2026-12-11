@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pandas as pd
 
 from ..common import json_safe, load_csv
+from ..data.splitter import file_sha256, rowset_fingerprint
+from ..session import get_session, save_artifact
 
 
 def run_join_check(
@@ -11,17 +15,37 @@ def run_join_check(
     key: str,
     how: str = "left",
     target: str | None = None,
+    output_file: str | None = None,
+    sid: str | None = None,
 ) -> dict:
     if how not in {"left", "inner", "outer"}:
         return {"error": "how must be one of: left, inner, outer"}
-    left, error = load_csv(left_file)
+    if bool(output_file) != bool(sid):
+        return {"error": "output_file and sid must be supplied together to bind the join check."}
+    left_path = Path(left_file).expanduser().resolve()
+    right_path = Path(right_file).expanduser().resolve()
+    left, error = load_csv(str(left_path))
     if error:
         return error
-    right, error = load_csv(right_file)
+    right, error = load_csv(str(right_path))
     if error:
         return error
     if key not in left.columns or key not in right.columns:
         return {"error": f"Key '{key}' must exist in both CSVs."}
+
+    output_path = None
+    if output_file:
+        output_path = Path(output_file).expanduser().resolve()
+        session = get_session(sid)
+        if session is None:
+            return {"error": f"Session '{sid}' not found."}
+        if Path(session["dataset_path"]).expanduser().resolve() != output_path:
+            return {"error": "output_file must be the dataset path recorded for this session."}
+        output, error = load_csv(str(output_path))
+        if error:
+            return error
+    else:
+        output = None
 
     issues = []
     left_counts = left[key].value_counts(dropna=False)
@@ -33,16 +57,21 @@ def run_join_check(
     if right_many:
         issues.append({"issue_type": "right_key_not_unique", "severity": "high", "duplicate_keys": right_many})
 
-    common_keys = set(left_counts.index) & set(right_counts.index)
-    estimated_inner_rows = int(sum(int(left_counts[k]) * int(right_counts[k]) for k in common_keys))
+    counts_by_key = left_counts.to_frame("left").join(
+        right_counts.to_frame("right"), how="left"
+    ).fillna({"right": 0})
+    estimated_inner_rows = int((counts_by_key["left"] * counts_by_key["right"]).sum())
     if how == "left":
-        estimated_output_rows = int(sum(
-            int(left_counts[k]) * max(int(right_counts.get(k, 0)), 1)
-            for k in left_counts.index
-        ))
+        estimated_output_rows = int(
+            (counts_by_key["left"] * counts_by_key["right"].clip(lower=1)).sum()
+        )
         baseline = len(left)
     elif how == "outer":
-        estimated_output_rows = estimated_inner_rows + int((~left[key].isin(right[key])).sum()) + int((~right[key].isin(left[key])).sum())
+        estimated_output_rows = (
+            estimated_inner_rows
+            + int((~left[key].isin(right[key])).sum())
+            + int((~right[key].isin(left[key])).sum())
+        )
         baseline = max(len(left), len(right))
     else:
         estimated_output_rows = estimated_inner_rows
@@ -82,6 +111,47 @@ def run_join_check(
                 "columns": target_leak_columns,
             })
 
+    output_binding = None
+    if output is not None and output_path is not None:
+        expected_output = left.merge(right, on=key, how=how)
+        expected_fingerprint = rowset_fingerprint(expected_output)
+        observed_fingerprint = rowset_fingerprint(output)
+        exact_match = expected_fingerprint == observed_fingerprint
+        output_binding = {
+            "status": "matched" if exact_match else "mismatch",
+            "exact_match": exact_match,
+            "output_path": str(output_path),
+            "output_sha256": file_sha256(output_path),
+            "expected_rows": len(expected_output),
+            "observed_rows": len(output),
+            "expected_rowset_fingerprint": expected_fingerprint,
+            "observed_rowset_fingerprint": observed_fingerprint,
+        }
+        if not exact_match:
+            issues.append({
+                "issue_type": "join_output_mismatch",
+                "severity": "high",
+                "detail": "The supplied output CSV does not match the recomputed join row set and columns.",
+            })
+
+        save_artifact(
+            sid,
+            "join_check",
+            str(output_path),
+            metadata={
+                "left_file": str(left_path),
+                "left_sha256": file_sha256(left_path),
+                "right_file": str(right_path),
+                "right_sha256": file_sha256(right_path),
+                "key": key,
+                "how": how,
+                "target": target,
+                "output_binding": output_binding,
+                "issues": issues,
+                "verdict": "risky" if issues else "safe",
+            },
+        )
+
     return json_safe({
         "left_rows": len(left),
         "right_rows": len(right),
@@ -93,4 +163,5 @@ def run_join_check(
         "unmatched_right_rows": unmatched_right,
         "issues": issues,
         "verdict": "risky" if issues else "safe",
+        "output_binding": output_binding,
     })

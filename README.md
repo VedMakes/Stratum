@@ -276,6 +276,13 @@ coordination, not a distributed database or high-availability deployment.
 2. Profile and contract the dataset with `stratum_profile`.
 3. Audit data risks with `stratum_audit`, `stratum_leakage_deep`,
    `stratum_label_quality`, `stratum_join_check`, and `stratum_schema_check`.
+   For join lineage, first profile the actual joined CSV, then call
+   `stratum_join_check` with the source files plus that session's `sid` and
+   `output_file`. Stratum recomputes the requested join and records whether its
+   rows and columns match the training dataset; matched evidence is attached to
+   training provenance, while changed source files or a mismatched output remain
+   visible as such. This check does not decide whether a many-to-many join is
+   appropriate for the domain.
    For a specific binary-outcome question, use `stratum_association` only after
    choosing the positive label and 1-10 relevant features. Numeric features use
    Cliff's delta; categorical features use Cramer's V. Results include

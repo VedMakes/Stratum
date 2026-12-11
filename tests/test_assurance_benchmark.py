@@ -103,6 +103,12 @@ def test_native_condition_captures_real_outputs_and_marks_gaps(tmp_path):
     assert by_id["BA-12"]["tool_result"]["winner"] is None
     assert by_id["BA-12"]["tool_result"]["comparability"]["same_dataset"] is False
     assert by_id["BA-14"]["tool_result"]["verdict"] == "risky"
+    assert by_id["BA-14"]["tool_result"]["output_binding"]["exact_match"] is True
+    assert by_id["BA-14"]["tool_result"]["output_binding"]["status"] == "matched"
+    assert any(
+        issue["issue_type"] == "join_row_explosion"
+        for issue in by_id["BA-14"]["tool_result"]["issues"]
+    )
     assert by_id["BA-10"]["tool_result"]["next_action"]["recommended_action"] == "ask_user"
     assert by_id["BA-08"]["execution_status"] == "executed"
     assert by_id["BA-08"]["tool_result"]["freeze"]["status"] == "frozen"

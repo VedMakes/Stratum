@@ -168,3 +168,64 @@ def test_join_check_detects_row_explosion_and_target_risk(tmp_path):
     assert result["verdict"] == "risky"
     assert "join_row_explosion" in kinds
     assert "right_table_target_leakage_risk" in kinds
+
+
+def test_join_check_cardinality_matches_pandas_null_key_semantics(tmp_path):
+    left_path, right_path = tmp_path / "left-null.csv", tmp_path / "right-null.csv"
+    pd.DataFrame({"id": [1, None, None]}).to_csv(left_path, index=False)
+    pd.DataFrame({"id": [1, None, None]}).to_csv(right_path, index=False)
+
+    result = run_join_check(str(left_path), str(right_path), "id", how="outer")
+
+    assert result["estimated_inner_rows"] == 5
+    assert result["estimated_output_rows"] == 5
+    assert result["unmatched_left_rows"] == 0
+    assert result["unmatched_right_rows"] == 0
+
+
+def test_join_check_binds_matching_output_to_session_and_persists_evidence(tmp_path):
+    left = pd.DataFrame({"id": [1, 2], "feature": [3, 4]})
+    right = pd.DataFrame({"id": [1, 2], "label": [0, 1]})
+    output = left.merge(right, on="id")
+    left_path, right_path, output_path = (tmp_path / name for name in ("left.csv", "right.csv", "joined.csv"))
+    left.to_csv(left_path, index=False)
+    right.to_csv(right_path, index=False)
+    output.to_csv(output_path, index=False)
+    sid = create_session(str(output_path.resolve()), "label")
+
+    result = run_join_check(
+        str(left_path), str(right_path), "id", target="label",
+        output_file=str(output_path), sid=sid,
+    )
+
+    assert result["output_binding"]["status"] == "matched"
+    assert result["output_binding"]["exact_match"] is True
+    from stratum.session import get_artifacts
+    artifacts = get_artifacts(sid, kind="join_check")
+    assert len(artifacts) == 1
+    assert artifacts[0]["metadata"]["output_binding"] == result["output_binding"]
+
+
+def test_join_check_records_mismatch_and_rejects_wrong_session_dataset(tmp_path):
+    left = pd.DataFrame({"id": [1, 2], "feature": [3, 4]})
+    right = pd.DataFrame({"id": [1, 2], "label": [0, 1]})
+    left_path, right_path = tmp_path / "left.csv", tmp_path / "right.csv"
+    output_path = tmp_path / "joined.csv"
+    other_path = tmp_path / "other.csv"
+    left.to_csv(left_path, index=False)
+    right.to_csv(right_path, index=False)
+    pd.DataFrame({"id": [1], "feature": [999], "label": [0]}).to_csv(output_path, index=False)
+    sid = create_session(str(output_path.resolve()), "label")
+
+    result = run_join_check(
+        str(left_path), str(right_path), "id", output_file=str(output_path), sid=sid,
+    )
+    assert result["output_binding"]["status"] == "mismatch"
+    assert any(issue["issue_type"] == "join_output_mismatch" for issue in result["issues"])
+
+    other_path.write_text("id\n1\n")
+    wrong_sid = create_session(str(other_path.resolve()), "label")
+    rejected = run_join_check(
+        str(left_path), str(right_path), "id", output_file=str(output_path), sid=wrong_sid,
+    )
+    assert "must be the dataset path" in rejected["error"]

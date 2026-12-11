@@ -71,6 +71,37 @@ def _find_split_manifest(sid: str, split_id: str) -> dict | None:
     return None
 
 
+def _join_check_lineage(sid: str, dataset_sha256: str) -> list[dict]:
+    checks = []
+    for artifact in get_artifacts(sid, kind="join_check"):
+        metadata = artifact.get("metadata") or {}
+        binding = metadata.get("output_binding") or {}
+        if binding.get("output_sha256") != dataset_sha256:
+            continue
+
+        source_states = []
+        for side in ("left", "right"):
+            path = metadata.get(f"{side}_file")
+            expected_sha256 = metadata.get(f"{side}_sha256")
+            if not path or not expected_sha256:
+                state = "not_recorded"
+            else:
+                try:
+                    state = "unchanged" if file_sha256(path) == expected_sha256 else "changed"
+                except OSError:
+                    state = "unavailable"
+            source_states.append({"side": side, "path": path, "state": state})
+
+        checks.append({
+            "artifact_id": artifact["artifact_id"],
+            "output_binding": binding,
+            "verdict": metadata.get("verdict"),
+            "issues": metadata.get("issues", []),
+            "source_states": source_states,
+        })
+    return checks
+
+
 def _load_saved_split(file: str, target: str, sid: str, split_id: str):
     manifest = _find_split_manifest(sid, split_id)
     if not manifest:
@@ -504,6 +535,9 @@ def run_train(
         artifact_path=artifact_path,
         decision_ids=[decision["decision_id"] for decision in get_decisions(sid, status=None)],
         drift_reference_df=X_train,
+    )
+    provenance["lineage"]["join_checks"] = _join_check_lineage(
+        sid, provenance["dataset"]["sha256"]
     )
     save_artifact(
         sid,
