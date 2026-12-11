@@ -191,7 +191,10 @@ The stdio setup is covered by a subprocess smoke test that initializes MCP,
 lists the registered tools, calls `stratum_profile` on a temporary CSV, then
 reads that session back through `stratum_status`. This checks transport,
 serialization, and persistence without treating fixture data as a modeling
-benchmark. CI runs it against the installed package.
+benchmark. Synchronous tool handlers run one at a time in a worker thread so
+data/model work does not block MCP transport; a cancelled request does not
+interrupt an in-progress write. CI runs the smoke test against the installed
+package.
 
 ## Optional Agent Skill
 
@@ -296,7 +299,11 @@ SQLite; on POSIX systems, the database file is restricted to the current OS user
    structural validation; without it the provider check is explicitly recorded
    as `not_installed`/`not_assessed`, while the separate native contract check
    still reports its own result. `stratum_status` and `stratum_report` include
-   assessments, findings, evidence references, and provider execution state.
+   assessments, findings, evidence references, provider execution state, and
+   append-only invalidation records. A new spec version, changed
+   assurance-relevant session decision, or changed source fingerprint makes
+   prior assessments stale; historical findings and provider records are
+   retained but cannot authorize training.
    A `ready_for_training` result authorizes only that
    dataset fingerprint and split; rejected or unlisted features are not used
    for the planned experiment. Findings remain visible and unresolved/high-risk
@@ -341,6 +348,12 @@ SQLite; on POSIX systems, the database file is restricted to the current OS user
    records evaluation-set use and permits a final evaluation only once;
    reused data remains validation evidence, not an untouched final result.
    `stratum_status` and `stratum_report` expose the use ledger and freezes.
+   The report also includes a typed claim register. It only supports baseline
+   or run-to-run improvements when completed evaluation-use records match the
+   dataset, target, metric, and exact split. Population generalization,
+   temporal validity, subgroup adequacy, and production readiness remain
+   `not_assessed` unless their distinct evidence requirements are met; this
+   offline workflow does not infer them from a strong holdout score.
    Run and compare outputs include local training time and warm batch inference
    latency as hardware-dependent context, not as a combined model score.
    Stability evaluation reuses the saved split design:

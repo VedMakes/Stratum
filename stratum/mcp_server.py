@@ -83,15 +83,58 @@ HANDLERS = {
     "stratum_report": run_report,
 }
 
+MAX_CONCURRENT_SYNC_TOOLS = 1
+_SYNC_TOOL_CAPACITY = threading.BoundedSemaphore(MAX_CONCURRENT_SYNC_TOOLS)
+
+
+async def _run_sync_handler(handler, arguments: dict[str, Any]) -> Any:
+    acquired = False
+    while not acquired:
+        acquired = _SYNC_TOOL_CAPACITY.acquire(blocking=False)
+        if not acquired:
+            await asyncio.sleep(0.02)
+
+    response: queue.Queue[tuple[bool, Any]] = queue.Queue(maxsize=1)
+
+    def execute() -> None:
+        try:
+            response.put((True, handler(**arguments)))
+        except BaseException as exc:
+            response.put((False, exc))
+
+    try:
+        threading.Thread(target=execute, name="stratum-tool", daemon=False).start()
+        cancelled = False
+        # Polling this queue avoids coupling worker completion to loop wakeups.
+        while True:
+            try:
+                succeeded, value = response.get_nowait()
+            except queue.Empty:
+                try:
+                    await asyncio.sleep(0.02)
+                except asyncio.CancelledError:
+                    cancelled = True
+                continue
+            if cancelled:
+                raise asyncio.CancelledError
+            if succeeded:
+                return value
+            raise value
+    finally:
+        _SYNC_TOOL_CAPACITY.release()
+
 
 async def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> dict:
     handler = HANDLERS.get(name)
     if handler is None:
         return {"error": f"Unknown tool: {name}"}
     try:
-        result = handler(**(arguments or {}))
-        if inspect.isawaitable(result):
-            result = await result
+        if inspect.iscoroutinefunction(handler):
+            result = await handler(**(arguments or {}))
+        else:
+            result = await _run_sync_handler(handler, arguments or {})
+            if inspect.isawaitable(result):
+                result = await result
         return result
     except FileNotFoundError as exc:
         return {"error": f"File not found: {exc}"}

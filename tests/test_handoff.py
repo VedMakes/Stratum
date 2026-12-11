@@ -50,8 +50,12 @@ def test_profile_goal_and_question_changes_survive_report_and_html(tmp_path):
     report = run_report(sid=first["sid"])
     assert report["session_goal"] == "Estimate which customers may churn."
     assert len(report["question_history"]) == 2
+    assert report["claim_register"]
+    assert all(claim["status"] == "not_assessed" for claim in report["claim_register"]
+               if claim["claim_type"] != "causal_effect")
     html = render_report_html(report)
     assert "Question, assumptions, and journal" in html
+    assert "Evidence-scoped claim register" in html
     assert "Estimate which customers may churn." in html
 
 

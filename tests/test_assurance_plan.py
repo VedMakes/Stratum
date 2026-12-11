@@ -27,6 +27,32 @@ def _spec():
     }
 
 
+def _ready_assessment(tmp_path):
+    source = tmp_path / "invalidation.csv"
+    rng = np.random.default_rng(91)
+    pd.DataFrame({
+        "feature": rng.normal(size=120),
+        "target": np.tile([0, 1], 60),
+    }).to_csv(source, index=False)
+    profile = run_profile(str(source), target="target")
+    spec = _spec()
+    spec["experiment_id"] = "exp_invalidation"
+    spec["feature_availability"] = {"feature": {"state": "confirmed"}}
+    spec["split_policy"] = {"strategy": "stratified"}
+    planned = asyncio.run(dispatch_tool("stratum_assurance_plan", {
+        "file": str(source), "sid": profile["sid"], "spec": spec,
+    }))
+    split = asyncio.run(dispatch_tool("stratum_split", {
+        "file": str(source), "target": "target", "mode": "stratified", "sid": profile["sid"],
+    }))
+    assessed = asyncio.run(dispatch_tool("stratum_assurance_assess", {
+        "file": str(source), "sid": profile["sid"], "split_id": split["split_id"],
+    }))
+    assert planned["assessment_status"] == "planned"
+    assert assessed["assessment_status"] == "ready_for_training"
+    return source, profile["sid"], split, planned, assessed, spec
+
+
 def test_mcp_assurance_plan_binds_real_source_and_preserves_unknowns(tmp_path):
     source = tmp_path / "input.csv"
     pd.DataFrame({
@@ -274,3 +300,100 @@ def test_null_target_labels_are_reported_as_dataset_fault(tmp_path):
     assert result["checks"]["label_quality"]["issues"][0]["issue_type"] == "null_labels"
     assert "split_contamination" in result["checks_not_run"]
     assert get_assurance_records(profile["sid"])["assessments"][-1]["status"] == "failed"
+
+
+def test_source_change_marks_assessment_stale_and_preserves_history(tmp_path):
+    source, sid, split, planned, assessed, _ = _ready_assessment(tmp_path)
+    changed = pd.read_csv(source)
+    changed.loc[0, "feature"] += 1
+    changed.to_csv(source, index=False)
+
+    result = asyncio.run(dispatch_tool("stratum_assurance_assess", {
+        "file": str(source), "sid": sid, "split_id": split["split_id"],
+    }))
+
+    records = get_assurance_records(sid)
+    old_assessment = next(
+        item for item in records["assessments"]
+        if item["assessment_id"] == assessed["assessment_id"]
+    )
+    assert "Dataset changed" in result["error"]
+    assert set(result["invalidated_assessments"]) == {
+        planned["assessment_id"], assessed["assessment_id"],
+    }
+    assert old_assessment["status"] == "stale"
+    assert records["invalidations"][-1]["trigger"] == "source_fingerprint_changed"
+    assert records["invalidations"][-1]["previous_status"] == "ready_for_training"
+    assert records["findings"]
+    assert records["provider_executions"]
+
+
+def test_decision_change_invalidates_ready_assessment(tmp_path):
+    source, sid, split, _, assessed, _ = _ready_assessment(tmp_path)
+    from stratum.tools.tool_decisions import run_create_decision, run_resolve_decision
+
+    run_create_decision(
+        sid=sid, decision_type="deployment_authorization",
+        question="Is deployment approved?", why_it_matters="Deployment is a separate operational gate.",
+    )
+    records = get_assurance_records(sid)
+    still_current = next(
+        item for item in records["assessments"]
+        if item["assessment_id"] == assessed["assessment_id"]
+    )
+    assert still_current["status"] == "ready_for_training"
+
+    decision = run_create_decision(
+        sid=sid, decision_type="row_unit", question="Does each row represent one entity?",
+        why_it_matters="The row unit affects the evaluation protocol.", blocking=False,
+    )
+
+    records = get_assurance_records(sid)
+    old_assessment = next(
+        item for item in records["assessments"]
+        if item["assessment_id"] == assessed["assessment_id"]
+    )
+    assert decision["decision_id"]
+    assert old_assessment["status"] == "stale"
+    assert records["invalidations"][-1]["trigger"] == "decision_created"
+
+    reassessed = asyncio.run(dispatch_tool("stratum_assurance_assess", {
+        "file": str(source), "sid": sid, "split_id": split["split_id"],
+    }))
+    assert reassessed["assessment_status"] == "ready_for_training"
+    resolved = run_resolve_decision(decision["decision_id"], "approve")
+    records = get_assurance_records(sid)
+    reassessed_record = next(
+        item for item in records["assessments"]
+        if item["assessment_id"] == reassessed["assessment_id"]
+    )
+    assert resolved.get("decision", {}).get("status") == "resolved", resolved
+    assert reassessed_record["status"] == "stale", records["invalidations"]
+    assert any(
+        item["assessment_id"] == reassessed["assessment_id"]
+        and item["trigger"] == "decision_resolved"
+        for item in records["invalidations"]
+    )
+
+    training = asyncio.run(dispatch_tool("stratum_train", {
+        "file": str(source), "target": "target", "sid": sid,
+        "split_id": split["split_id"],
+    }))
+    assert "error" in training
+    assert training["assessment_status"] == "stale"
+
+
+def test_new_spec_version_invalidates_only_prior_version(tmp_path):
+    _, sid, _, _, assessed, spec = _ready_assessment(tmp_path)
+    spec["version"] = 2
+    spec["objective"] = "Reassess the same prediction objective under a new version"
+    planned = asyncio.run(dispatch_tool("stratum_assurance_plan", {
+        "file": str(tmp_path / "invalidation.csv"), "sid": sid, "spec": spec,
+    }))
+
+    records = get_assurance_records(sid)
+    statuses = {item["assessment_id"]: item["status"] for item in records["assessments"]}
+    assert planned["spec_version"] == 2
+    assert statuses[assessed["assessment_id"]] == "stale"
+    assert statuses[planned["assessment_id"]] == "planned"
+    assert records["invalidations"][-1]["trigger"] == "experiment_spec_updated"

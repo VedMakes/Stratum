@@ -10,8 +10,8 @@ from typing import Any
 
 from .common import json_safe, stratum_home
 from .assurance import (
-    AssuranceAssessment, CandidateFreeze, EvaluationUse, EvidenceRef, ExperimentSpec,
-    Finding, ProviderExecution, ProviderHealth,
+    AssuranceAssessment, AssuranceInvalidation, CandidateFreeze, EvaluationUse,
+    EvidenceRef, ExperimentSpec, Finding, ProviderExecution, ProviderHealth,
 )
 
 
@@ -66,6 +66,12 @@ CREATE TABLE IF NOT EXISTS assurance_assessments (
     assessment_id TEXT PRIMARY KEY, experiment_id TEXT NOT NULL, spec_version INTEGER NOT NULL,
     sid TEXT NOT NULL, schema_version INTEGER NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL
 );"""
+CREATE_INVALIDATIONS = """
+CREATE TABLE IF NOT EXISTS assurance_invalidations (
+    invalidation_id TEXT PRIMARY KEY, sid TEXT NOT NULL, assessment_id TEXT NOT NULL,
+    experiment_id TEXT NOT NULL, spec_version INTEGER NOT NULL,
+    schema_version INTEGER NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL
+);"""
 CREATE_EVIDENCE = """
 CREATE TABLE IF NOT EXISTS assurance_evidence (
     evidence_id TEXT PRIMARY KEY, sid TEXT NOT NULL, schema_version INTEGER NOT NULL,
@@ -116,6 +122,7 @@ RUN_COLUMNS = {
     "tracking": "TEXT",
 }
 UNSAFE_DECISION_ANSWERS = {"unknown", "deferred", "reject", "rejected"}
+NON_ASSURANCE_DECISION_TYPES = {"deployment_authorization"}
 
 
 def _answer_is_safe(answer: str | None, safe_answers: list[str]) -> bool:
@@ -135,6 +142,12 @@ def _resolution_state(status: str, answer: str | None, safe_answers: list[str]) 
     if normalized in {"reject", "rejected"}:
         return "rejected"
     return "unsafe"
+
+
+def _decision_changes_assurance_scope(decision_type: str) -> bool:
+    # Deployment authorization governs a later operational action, not the
+    # validity of the dataset, protocol, or already-run evaluation.
+    return decision_type not in NON_ASSURANCE_DECISION_TYPES
 
 
 def _now() -> str:
@@ -165,7 +178,7 @@ def _initialize(conn: sqlite3.Connection) -> None:
     for statement in (
         CREATE_SESSIONS, CREATE_FLAGS, CREATE_RUNS, CREATE_ARTIFACTS,
         CREATE_DECISIONS, CREATE_JOURNAL, CREATE_EXPERIMENT_SPECS,
-        CREATE_ASSESSMENTS, CREATE_EVIDENCE, CREATE_FINDINGS,
+        CREATE_ASSESSMENTS, CREATE_INVALIDATIONS, CREATE_EVIDENCE, CREATE_FINDINGS,
         CREATE_PROVIDER_EXECUTIONS, CREATE_PROVIDER_HEALTH,
         CREATE_EVALUATION_USES, CREATE_CANDIDATE_FREEZES,
     ):
@@ -193,6 +206,67 @@ def _record_rows(table: str, sid: str, db_path: str | Path | None = None) -> lis
     return [json.loads(row["payload"]) for row in rows]
 
 
+def _invalidate_assessment_rows(
+    conn: sqlite3.Connection, sid: str, *, trigger: str, reason: str,
+    experiment_id: str | None = None, older_than_spec_version: int | None = None,
+    changed_data_fingerprint: str | None = None,
+) -> list[dict]:
+    rows = conn.execute(
+        "SELECT assessment_id, experiment_id, spec_version, payload FROM assurance_assessments "
+        "WHERE sid=? ORDER BY created_at", (sid,),
+    ).fetchall()
+    invalidated = []
+    for row in rows:
+        payload = json.loads(row["payload"])
+        if payload["status"] == "stale":
+            continue
+        if experiment_id and row["experiment_id"] != experiment_id:
+            continue
+        if older_than_spec_version is not None and row["spec_version"] >= older_than_spec_version:
+            continue
+        if changed_data_fingerprint and payload.get("data_fingerprint") == changed_data_fingerprint:
+            continue
+        previous_status = payload["status"]
+        payload["status"] = "stale"
+        conn.execute(
+            "UPDATE assurance_assessments SET payload=? WHERE assessment_id=? AND sid=?",
+            (json.dumps(json_safe(payload)), row["assessment_id"], sid),
+        )
+        invalidation = AssuranceInvalidation(
+            invalidation_id=f"invalidation_{uuid.uuid4().hex[:12]}", sid=sid,
+            assessment_id=row["assessment_id"], experiment_id=row["experiment_id"],
+            spec_version=row["spec_version"], trigger=trigger, reason=reason,
+            previous_status=previous_status,
+            scope={
+                "data_fingerprint": payload.get("data_fingerprint"),
+                "split_id": payload.get("split_id"),
+            }, created_at=_now(),
+        )
+        invalidation_payload = _record_payload(invalidation, AssuranceInvalidation)
+        conn.execute(
+            "INSERT INTO assurance_invalidations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (invalidation.invalidation_id, sid, invalidation.assessment_id,
+             invalidation.experiment_id, invalidation.spec_version,
+             invalidation.schema_version, json.dumps(invalidation_payload),
+             invalidation.created_at),
+        )
+        invalidated.append(invalidation_payload)
+    return invalidated
+
+
+def invalidate_assessments(
+    sid: str, *, trigger: str, reason: str, experiment_id: str | None = None,
+    changed_data_fingerprint: str | None = None,
+    db_path: str | Path | None = None,
+) -> list[dict]:
+    """Supersede evidence after a detected change without deleting its history."""
+    with _connect(db_path) as conn:
+        return _invalidate_assessment_rows(
+            conn, sid, trigger=trigger, reason=reason, experiment_id=experiment_id,
+            changed_data_fingerprint=changed_data_fingerprint,
+        )
+
+
 def save_experiment_spec(spec: ExperimentSpec, db_path: str | Path | None = None) -> None:
     payload = _record_payload(spec, ExperimentSpec)
     with _connect(db_path) as conn:
@@ -210,6 +284,13 @@ def save_experiment_spec(spec: ExperimentSpec, db_path: str | Path | None = None
             (spec.experiment_id, spec.sid, spec.version, spec.schema_version,
              json.dumps(payload), _now()),
         )
+        if latest is not None:
+            _invalidate_assessment_rows(
+                conn, spec.sid, trigger="experiment_spec_updated",
+                reason=f"Experiment specification advanced to version {spec.version}.",
+                experiment_id=spec.experiment_id,
+                older_than_spec_version=spec.version,
+            )
 
 
 def get_experiment_specs(sid: str, db_path: str | Path | None = None) -> list[dict]:
@@ -429,11 +510,18 @@ def get_provider_health(db_path: str | Path | None = None) -> list[dict]:
 
 
 def get_assurance_records(sid: str, db_path: str | Path | None = None) -> dict:
-    result = {"assessments": [], "findings": [], "provider_executions": [], "evidence": []}
+    result = {
+        "assessments": [], "invalidations": [], "findings": [],
+        "provider_executions": [], "evidence": [],
+    }
     with _connect(db_path) as conn:
-        for key, table in (("assessments", "assurance_assessments"), ("findings", "assurance_findings"),
+        for key, table in (("assessments", "assurance_assessments"),
+                           ("invalidations", "assurance_invalidations"),
+                           ("findings", "assurance_findings"),
                            ("provider_executions", "provider_executions"), ("evidence", "assurance_evidence")):
-            rows = conn.execute(f"SELECT payload FROM {table} WHERE sid=? ORDER BY created_at", (sid,)).fetchall()
+            rows = conn.execute(
+                f"SELECT payload FROM {table} WHERE sid=? ORDER BY created_at, rowid", (sid,)
+            ).fetchall()
             result[key] = [json.loads(row["payload"]) for row in rows]
     return result
 
@@ -760,6 +848,11 @@ def create_decision(
                     "UPDATE decisions SET safe_answers=? WHERE decision_id=?",
                     (json.dumps(json_safe(safe_answers)), existing["decision_id"]),
                 )
+                if _decision_changes_assurance_scope(decision_type):
+                    _invalidate_assessment_rows(
+                        conn, sid, trigger="decision_scope_updated",
+                        reason=f"The safe-answer policy changed for decision {existing['decision_id']}.",
+                    )
             return str(existing["decision_id"])
         decision_id = f"dec_{uuid.uuid4().hex[:10]}"
         conn.execute(
@@ -787,6 +880,11 @@ def create_decision(
                 None,
             ),
         )
+        if _decision_changes_assurance_scope(decision_type):
+            _invalidate_assessment_rows(
+                conn, sid, trigger="decision_created",
+                reason=f"A decision was added to the session: {decision_type}.",
+            )
     log_event(
         sid,
         "tool",
@@ -853,12 +951,22 @@ def resolve_decision(
         safe_answers = json.loads(row["safe_answers"] or "[]")
         if options and answer not in options:
             raise ValueError(f"answer must be one of: {options}")
+        changed = (
+            row["status"] != "resolved"
+            or row["answer"] != answer
+            or row["user_comment"] != comment
+        )
         conn.execute(
             """UPDATE decisions
                SET status='resolved', answer=?, user_comment=?, resolved_at=?
                WHERE decision_id=?""",
             (answer, comment, _now(), decision_id),
         )
+        if changed and _decision_changes_assurance_scope(row["decision_type"]):
+            _invalidate_assessment_rows(
+                conn, row["sid"], trigger="decision_resolved",
+                reason=f"Decision {decision_id} was resolved; the assumptions available to the assessment changed.",
+            )
     item = dict(row)
     item["options"] = options
     item["safe_answers"] = safe_answers

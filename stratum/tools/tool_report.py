@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..common import json_safe
+from ..claims import build_claim_register
 from ..session import get_artifacts, get_decisions, get_flags, get_journal
 from .tool_status import run_status
 
@@ -50,7 +51,7 @@ def run_report(sid: str | None = None, file: str | None = None) -> dict:
     if status.get("best_model") and "export_script" not in latest:
         recommended_next_actions.append("Export the best model when you are ready to operationalize it.")
 
-    return json_safe({
+    report = {
         "sid": status["sid"],
         "dataset": status["dataset"],
         "session_goal": status["session_goal"],
@@ -82,4 +83,6 @@ def run_report(sid: str | None = None, file: str | None = None) -> dict:
         "candidate_freezes": status.get("candidate_freezes", []),
         "assurance": status.get("assurance", {}),
         "recommended_next_actions": recommended_next_actions,
-    })
+    }
+    report["claim_register"] = build_claim_register(report)
+    return json_safe(report)

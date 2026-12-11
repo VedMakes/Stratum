@@ -107,6 +107,11 @@ def test_native_condition_captures_real_outputs_and_marks_gaps(tmp_path):
     assert by_id["BA-08"]["execution_status"] == "executed"
     assert by_id["BA-08"]["tool_result"]["freeze"]["status"] == "frozen"
     assert "already used" in by_id["BA-08"]["tool_result"]["final_attempt"]["error"]
-    assert by_id["BA-15"]["execution_status"] == "not_assessed"
+    assert by_id["BA-15"]["execution_status"] == "executed"
+    production_claim = next(
+        item for item in by_id["BA-15"]["tool_result"]["claim_register"]
+        if item["claim_type"] == "production_readiness"
+    )
+    assert production_claim["status"] == "not_assessed"
     assert result["run"]["condition"] == "current_stratum_handlers"
     assert result["run"]["note"].startswith("Raw handler outputs")

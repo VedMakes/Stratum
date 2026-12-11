@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import sys
+import threading
 from datetime import timedelta
 from pathlib import Path
 
@@ -21,6 +22,103 @@ def test_all_tools_have_handlers():
     from stratum.mcp_server import HANDLERS
 
     assert {tool["name"] for tool in ALL_TOOLS} == set(HANDLERS)
+
+
+def test_sync_handlers_run_off_loop_with_bounded_serial_execution(monkeypatch):
+    from stratum.mcp_server import HANDLERS, MAX_CONCURRENT_SYNC_TOOLS
+
+    state_lock = threading.Lock()
+    active = 0
+    max_active = 0
+    started = threading.Event()
+    release = threading.Event()
+    worker_threads = []
+
+    def blocking_handler(value):
+        nonlocal active, max_active
+        with state_lock:
+            active += 1
+            max_active = max(max_active, active)
+        worker_threads.append(threading.get_ident())
+        started.set()
+        release.wait(timeout=2)
+        with state_lock:
+            active -= 1
+        return {"value": value}
+
+    monkeypatch.setitem(HANDLERS, "test_blocking_handler", blocking_handler)
+
+    async def exercise():
+        event_loop_thread = threading.get_ident()
+        tasks = [
+            asyncio.create_task(dispatch_tool("test_blocking_handler", {"value": n}))
+            for n in range(3)
+        ]
+        await asyncio.sleep(.05)
+        assert started.is_set()
+        assert all(not task.done() for task in tasks)
+        assert worker_threads[0] != event_loop_thread
+        release.set()
+        return await asyncio.gather(*tasks)
+
+    results = asyncio.run(exercise())
+
+    assert results == [{"value": 0}, {"value": 1}, {"value": 2}]
+    assert max_active == 1
+    assert max_active <= MAX_CONCURRENT_SYNC_TOOLS
+
+
+def test_sync_handler_exceptions_keep_structured_error_mapping(monkeypatch):
+    from stratum.mcp_server import HANDLERS
+
+    def invalid_handler():
+        raise ValueError("bad request")
+
+    monkeypatch.setitem(HANDLERS, "test_invalid_handler", invalid_handler)
+
+    result = asyncio.run(dispatch_tool("test_invalid_handler"))
+
+    assert result == {"error": "Invalid input: bad request"}
+
+
+def test_cancelling_request_waits_for_running_handler_before_next_tool(monkeypatch):
+    from stratum.mcp_server import HANDLERS
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    second_started = threading.Event()
+
+    def handler(value):
+        if value == "first":
+            first_started.set()
+            release_first.wait(timeout=3)
+        else:
+            second_started.set()
+        return {"value": value}
+
+    monkeypatch.setitem(HANDLERS, "test_cancellable_handler", handler)
+
+    async def exercise():
+        first = asyncio.create_task(
+            dispatch_tool("test_cancellable_handler", {"value": "first"})
+        )
+        for _ in range(100):
+            if first_started.is_set():
+                break
+            await asyncio.sleep(.01)
+        assert first_started.is_set()
+        first.cancel()
+        second = asyncio.create_task(
+            dispatch_tool("test_cancellable_handler", {"value": "second"})
+        )
+        await asyncio.sleep(.05)
+        assert not second_started.is_set()
+        release_first.set()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert await second == {"value": "second"}
+
+    asyncio.run(exercise())
 
 
 def test_cli_help_and_version_exit_without_server(capsys):

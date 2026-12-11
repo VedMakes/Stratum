@@ -191,6 +191,10 @@ def test_agent_workflow_and_direct_guardrail_bypasses(tmp_path, monkeypatch):
     assert prediction_path.exists()
     assert exported["script_path"] == str(export_path)
     assert report["best_model"] == model_id
+    claim_statuses = {item["claim_type"]: item["status"] for item in report["claim_register"]}
+    assert claim_statuses["baseline_improvement"] == "supported_within_scope"
+    assert claim_statuses["generalization"] == "not_assessed"
+    assert claim_statuses["production_readiness"] == "not_assessed"
     assert report["session_goal"] == "Estimate how the recorded outcome relates to the signal."
     assert report["question_history"][0]["actor"] == "user"
     assert {"validation", "segment_analysis", "export_script"} <= set(report["diagnostics"])

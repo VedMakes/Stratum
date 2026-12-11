@@ -31,6 +31,7 @@ from ..session import (
     get_experiment_specs,
     get_session_by_file,
     get_workflow_blockers,
+    invalidate_assessments,
     save_artifact,
     save_evaluation_use,
     save_run,
@@ -188,6 +189,17 @@ def run_train(
     sid, error = ensure_session(sid, file, target)
     if error:
         return error
+    experiment_specs = get_experiment_specs(sid)
+    current_fingerprint = file_sha256(file) if experiment_specs else None
+    invalidated_assessments = []
+    if experiment_specs and any(
+        item["dataset_fingerprint"] != current_fingerprint for item in experiment_specs
+    ):
+        invalidated_assessments = invalidate_assessments(
+            sid, trigger="source_fingerprint_changed",
+            reason="The source file no longer matches the fingerprint bound to an experiment specification.",
+            changed_data_fingerprint=current_fingerprint,
+        )
     blockers = get_workflow_blockers(sid)
     if blockers:
         return {
@@ -195,8 +207,8 @@ def run_train(
             "sid": sid,
             "recommended_action": "ask_user",
             "blocked_decisions": blockers,
+            "invalidated_assessments": [item["assessment_id"] for item in invalidated_assessments],
         }
-    experiment_specs = get_experiment_specs(sid)
     active_spec = None
     active_assessment = None
     if experiment_specs:
@@ -216,11 +228,12 @@ def run_train(
             and item["spec_version"] == latest_spec["version"]
         ]
         current_assessment = assessments[-1] if assessments else None
-        if file_sha256(file) != latest_spec["dataset_fingerprint"]:
+        if current_fingerprint != latest_spec["dataset_fingerprint"]:
             return {
                 "error": "Training is blocked because the dataset differs from the active assurance specification.",
                 "sid": sid,
                 "recommended_action": "reassess_dataset",
+                "invalidated_assessments": [item["assessment_id"] for item in invalidated_assessments],
             }
         if (
             current_assessment is None

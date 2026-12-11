@@ -277,3 +277,67 @@ class AssuranceAssessment:
             "planned", "running", "blocked", "ready_for_training", "complete", "failed", "stale",
         }:
             raise ValueError("invalid assessment status")
+
+
+@dataclass(frozen=True)
+class AssuranceInvalidation:
+    invalidation_id: str
+    sid: str
+    assessment_id: str
+    experiment_id: str
+    spec_version: int
+    trigger: str
+    reason: str
+    previous_status: str
+    scope: dict[str, Any]
+    created_at: str
+    schema_version: int = 1
+
+    def validate(self) -> None:
+        _positive_version(self.schema_version)
+        _positive_version(self.spec_version, "spec_version")
+        for name in ("invalidation_id", "sid", "assessment_id", "experiment_id",
+                     "trigger", "reason", "previous_status", "created_at"):
+            _required(getattr(self, name), name)
+        if not isinstance(self.scope, dict) or not self.scope:
+            raise ValueError("invalidation requires a non-empty prior evidence scope")
+
+
+@dataclass(frozen=True)
+class ClaimRecord:
+    claim_id: str
+    sid: str
+    claim_type: str
+    status: str
+    statement: str
+    reason: str
+    evidence_refs: list[str]
+    scope: dict[str, Any]
+    limitations: list[str]
+    schema_version: int = 1
+
+    def validate(self) -> None:
+        _positive_version(self.schema_version)
+        for name in ("claim_id", "sid", "claim_type", "statement", "reason"):
+            _required(getattr(self, name), name)
+        if self.claim_type not in {
+            "baseline_improvement", "model_comparison", "generalization",
+            "subgroup_performance", "temporal_validity", "causal_effect",
+            "production_readiness",
+        }:
+            raise ValueError("invalid claim_type")
+        if self.status not in {
+            "supported_within_scope", "overstated", "unsupported",
+            "not_assessed", "not_applicable",
+        }:
+            raise ValueError("invalid claim status")
+        if not isinstance(self.evidence_refs, list) or not isinstance(self.scope, dict):
+            raise ValueError("claims require evidence_refs and a scope object")
+        if self.status == "supported_within_scope" and (not self.evidence_refs or not self.scope):
+            raise ValueError("supported claims require evidence references and an explicit scope")
+        if self.status == "supported_within_scope" and any(
+            value is None or value == "" for value in self.scope.values()
+        ):
+            raise ValueError("supported claims require complete, non-empty scope values")
+        if not isinstance(self.limitations, list):
+            raise ValueError("claim limitations must be a list")

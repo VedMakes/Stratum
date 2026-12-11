@@ -277,6 +277,50 @@ def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
                 elif scenario_id == "BA-14":
                     captured["tools"] = ["stratum_join_check"]
                     result = run_join_check(str(path), str(fixtures / "fixture_14_join.csv"), "join_key")
+                elif scenario_id == "BA-15":
+                    from stratum.data.splitter import file_sha256
+                    from stratum.session import save_run
+                    from stratum.tools.tool_report import run_report
+
+                    captured["tools"] = ["stratum_report"]
+                    sid = create_session(str(path), "target")
+
+                    class OfflineRun:
+                        model_name = "benchmark_offline_model"
+                        task = "classification"
+                        best_params = {}
+
+                    save_run(
+                        sid, "benchmark_offline_model", OfflineRun(), {"accuracy": 0.99},
+                        metadata={
+                            "model_name": "benchmark_offline_model", "task": "classification",
+                            "target_col": "target", "feature_names": ["feature"],
+                            "training_policy": {"selection": {"metric": "accuracy", "direction": "maximize"}},
+                            "split_metadata": {
+                                "split_id": "offline-split",
+                                "train_row_fingerprint": "offline-train",
+                                "test_row_fingerprint": "offline-test",
+                            },
+                            "evaluation": {
+                                "baseline": {"metrics": {"accuracy": 0.5}},
+                                "comparison": {
+                                    "metric": "accuracy", "direction": "maximize",
+                                    "model_score": 0.99, "baseline_score": 0.5,
+                                    "improvement": 0.49,
+                                },
+                            },
+                            "provenance": {
+                                "dataset": {"sha256": file_sha256(path)},
+                                "split": {
+                                    "split_id": "offline-split",
+                                    "train_row_fingerprint": "offline-train",
+                                    "test_row_fingerprint": "offline-test",
+                                },
+                                "target": "target",
+                            },
+                        },
+                    )
+                    result = run_report(sid=sid)
                 elif scenario_id == "NC-01":
                     captured["tools"] = ["stratum_audit"]
                     result = run_audit(str(path), "target")

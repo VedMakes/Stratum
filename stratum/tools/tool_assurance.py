@@ -16,6 +16,7 @@ from ..data.splitter import file_sha256
 from ..integrations.pandera_data import PanderaDataContractProvider
 from ..session import (
     finalize_assessment, get_experiment_specs, get_session, get_workflow_blockers,
+    invalidate_assessments,
     save_artifact, save_assessment, save_evidence_ref, save_experiment_spec, save_finding,
     save_provider_execution, save_provider_health,
 )
@@ -182,7 +183,15 @@ def run_assurance_assess(
     target = spec["target_column"]
     actual_fingerprint = file_sha256(source)
     if actual_fingerprint != spec["dataset_fingerprint"]:
-        return {"error": "Dataset changed after the assurance plan was created; create a new plan."}
+        invalidated = invalidate_assessments(
+            sid, trigger="source_fingerprint_changed",
+            reason="The source file no longer matches the fingerprint bound to the experiment specification.",
+            changed_data_fingerprint=actual_fingerprint,
+        )
+        return {
+            "error": "Dataset changed after the assurance plan was created; create a new plan.",
+            "invalidated_assessments": [item["assessment_id"] for item in invalidated],
+        }
     if target not in df.columns:
         return {"error": f"Target column '{target}' is absent from the dataset."}
 
