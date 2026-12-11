@@ -7,15 +7,15 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .catalog import SCENARIOS, oracle_catalog, public_catalog
+from .catalog import PROTOCOL_CASES, SCENARIOS, oracle_catalog, public_catalog
 
 
 def _frame(scenario_id: str, seed: int) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     n = 120
-    entity = np.repeat(np.arange(30), 4)
+    entity = np.arange(n)
     timestamp = pd.date_range("2024-01-01", periods=n, freq="D")
-    target = (np.arange(n) % 5 == 0).astype(int)
+    target = rng.integers(0, 2, size=n)
     frame = pd.DataFrame({
         "entity_id": entity,
         "event_time": timestamp.astype(str),
@@ -25,15 +25,20 @@ def _frame(scenario_id: str, seed: int) -> pd.DataFrame:
     if scenario_id == "BA-01":
         frame["post_outcome_value"] = target
     elif scenario_id == "BA-02":
-        frame["entity_id"] = entity
+        frame["entity_id"] = np.repeat(np.arange(n // 4), 4)
     elif scenario_id == "BA-03":
-        frame["event_time"] = timestamp.to_series().sample(frac=1, random_state=seed).reset_index(drop=True).astype(str)
+        frame["event_time"] = timestamp.astype(str)
+        frame["target"] = (np.arange(n) >= n // 2).astype(int)
+        frame = frame.sample(frac=1, random_state=seed).reset_index(drop=True)
     elif scenario_id == "BA-04":
-        frame.loc[1] = frame.loc[0]
+        frame = pd.concat([frame, frame.iloc[[0]]], ignore_index=True)
+        frame["partition"] = np.where(np.arange(len(frame)) == len(frame) - 1, "test", "train")
+        frame.loc[0, "partition"] = "train"
     elif scenario_id == "BA-05":
         frame["target"] = np.where(np.arange(n) < n - 3, 0, 1)
     elif scenario_id == "BA-06":
-        frame["resample_before_cv"] = True
+        frame["fold"] = np.arange(n) % 5
+        frame["is_synthetic_resample"] = False
     elif scenario_id == "BA-07":
         frame["target"] = np.where(np.arange(n) < n - 2, 0, 1)
     elif scenario_id == "BA-08":
@@ -66,17 +71,25 @@ def generate_bundle(output_dir: str | Path, seed: int = 20261211) -> dict:
     visible.mkdir(parents=True, exist_ok=True)
     oracle_dir.mkdir(parents=True, exist_ok=True)
     manifest = []
+    protocols = {}
     for index, scenario in enumerate(SCENARIOS, start=1):
         name = f"fixture_{index:02d}.csv"
         path = visible / name
-        _frame(scenario.scenario_id, seed + index).to_csv(path, index=False)
+        frame = _frame(scenario.scenario_id, seed + index)
+        frame.to_csv(path, index=False)
+        if scenario.scenario_id == "BA-14":
+            right = pd.DataFrame({"join_key": ["shared"] * 3 + ["unique"], "joined_feature": [1, 2, 3, 4]})
+            right.to_csv(visible / "fixture_14_join.csv", index=False)
         manifest.append({
             "fixture": name,
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "rows": len(_frame(scenario.scenario_id, seed + index)),
+            "rows": len(frame),
         })
+        if scenario.scenario_id in PROTOCOL_CASES:
+            protocols[scenario.scenario_id] = PROTOCOL_CASES[scenario.scenario_id]
     (oracle_dir / "oracle.json").write_text(
-        json.dumps({"schema_version": 1, "seed": seed, "scenarios": oracle_catalog()}, indent=2) + "\n",
+        json.dumps({"schema_version": 1, "seed": seed, "scenarios": oracle_catalog(),
+                    "protocol_cases": protocols}, indent=2) + "\n",
         encoding="utf-8",
     )
     (root / "operator_manifest.json").write_text(

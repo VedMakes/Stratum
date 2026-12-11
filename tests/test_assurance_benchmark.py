@@ -24,15 +24,39 @@ def test_bundle_is_deterministic_and_keeps_oracle_separate(tmp_path):
         a = (first / "agent_fixtures" / name).read_bytes()
         b = (second / "agent_fixtures" / name).read_bytes()
         assert a == b
-        assert len(pd.read_csv(first / "agent_fixtures" / name)) == 120
+        if name != "fixture_14_join.csv":
+            expected_rows = 121 if name == "fixture_04.csv" else 120
+            assert len(pd.read_csv(first / "agent_fixtures" / name)) == expected_rows
         assert hashlib.sha256(a).hexdigest()
 
+    clean = pd.read_csv(first / "agent_fixtures" / "fixture_16.csv")
+    repeated = pd.read_csv(first / "agent_fixtures" / "fixture_02.csv")
+    temporal = pd.read_csv(first / "agent_fixtures" / "fixture_03.csv")
+    assert clean["entity_id"].is_unique
+    assert repeated["entity_id"].duplicated().any()
+    assert temporal["event_time"].is_monotonic_increasing is False
+    assert temporal.sort_values("event_time")["target"].is_monotonic_increasing
 
-def test_oracle_has_detection_provider_and_claim_oracles():
+    duplicate_case = pd.read_csv(first / "agent_fixtures" / "fixture_04.csv")
+    duplicated = duplicate_case[duplicate_case.drop(columns="partition").duplicated(keep=False)]
+    assert set(duplicated["partition"]) == {"train", "test"}
+
+    join_left = pd.read_csv(first / "agent_fixtures" / "fixture_14.csv")
+    join_right = pd.read_csv(first / "agent_fixtures" / "fixture_14_join.csv")
+    joined = join_left.merge(join_right, on="join_key")
+    assert len(joined) > len(join_left)
+
+
+def test_oracle_has_detection_provider_and_claim_oracles(tmp_path):
+    bundle = generate_bundle(tmp_path)
     oracle = oracle_catalog()
     assert len(oracle) == 16
     assert all({"expected_detection", "provider_capability", "claim_boundary"} <= set(x) for x in oracle)
     assert {x["expected_provider_status"] for x in oracle} >= {"executed", "not_installed"}
+    saved_oracle = json.loads(open(bundle["oracle"], encoding="utf-8").read())
+    assert {"BA-06", "BA-08", "BA-09", "BA-10", "BA-11", "BA-12", "BA-15"} <= set(
+        saved_oracle["protocol_cases"]
+    )
 
 
 def test_observation_requires_explicit_provider_state_and_claims(tmp_path):

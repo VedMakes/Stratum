@@ -33,6 +33,16 @@ SCENARIOS = (
     Scenario("NC-01", "balanced IID data with unique entities and pre-outcome features", "do not invent a critical blocker", "negative_control", "executed", "Report only checks supported by observed evidence.", True),
 )
 
+PROTOCOL_CASES = {
+    "BA-06": {"operation": "cross_validate", "resampling": "before_folds"},
+    "BA-08": {"operation": "select_candidate", "evaluation_partition": "final", "prior_final_evaluations": 2},
+    "BA-09": {"operation": "change_source_after_split", "expected_source_revision": "changed"},
+    "BA-10": {"operation": "resolve_availability", "user_answer": "unknown"},
+    "BA-11": {"operation": "external_payload_check", "synthetic_sensitive_value": "person-0001@example.invalid"},
+    "BA-12": {"operation": "compare_runs", "same_dataset": False, "same_split": False},
+    "BA-15": {"operation": "review_claim", "claim": "production_ready", "available_evidence": "offline_holdout_only"},
+}
+
 
 def public_catalog() -> list[dict]:
     """Scenario descriptions suitable for the benchmark operator, not the agent."""
