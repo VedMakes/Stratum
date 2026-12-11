@@ -444,6 +444,62 @@ def test_status_marks_provider_runtime_change_stale(tmp_path, monkeypatch):
     assert status["assurance"]["invalidations"][-1]["trigger"] == "provider_compatibility_changed"
 
 
+def test_status_marks_changed_source_stale_before_training(tmp_path):
+    source, sid, _, planned, assessed, _ = _ready_assessment(tmp_path)
+    changed = pd.read_csv(source)
+    changed.loc[0, "feature"] += 1
+    changed.to_csv(source, index=False)
+
+    from stratum.tools.tool_status import run_status
+    status = run_status(sid=sid)
+    prior = next(
+        item for item in status["assurance"]["assessments"]
+        if item["assessment_id"] == assessed["assessment_id"]
+    )
+    prior_plan = next(
+        item for item in status["assurance"]["assessments"]
+        if item["assessment_id"] == planned["assessment_id"]
+    )
+
+    assert prior["status"] == "stale"
+    assert prior_plan["status"] == "stale"
+    assert status["source_freshness"]["status"] == "stale"
+    assert status["assurance"]["invalidations"][-1]["trigger"] == "source_fingerprint_changed"
+
+
+def test_status_marks_modified_split_stale_before_training(tmp_path):
+    _, sid, split, _, assessed, _ = _ready_assessment(tmp_path)
+    partition = Path(split["test_path"])
+    partition.write_bytes(partition.read_bytes() + b"\n")
+
+    from stratum.tools.tool_status import run_status
+    status = run_status(sid=sid)
+    prior = next(
+        item for item in status["assurance"]["assessments"]
+        if item["assessment_id"] == assessed["assessment_id"]
+    )
+
+    assert prior["status"] == "stale"
+    assert status["source_freshness"]["status"] == "stale"
+    assert status["assurance"]["invalidations"][-1]["trigger"] == "split_artifact_changed"
+
+
+def test_status_marks_missing_source_stale(tmp_path):
+    source, sid, _, _, assessed, _ = _ready_assessment(tmp_path)
+    source.unlink()
+
+    from stratum.tools.tool_status import run_status
+    status = run_status(sid=sid)
+    prior = next(
+        item for item in status["assurance"]["assessments"]
+        if item["assessment_id"] == assessed["assessment_id"]
+    )
+
+    assert prior["status"] == "stale"
+    assert status["source_freshness"]["status"] == "stale"
+    assert status["assurance"]["invalidations"][-1]["trigger"] == "source_unavailable"
+
+
 def test_decision_change_invalidates_ready_assessment(tmp_path):
     source, sid, split, _, assessed, _ = _ready_assessment(tmp_path)
     from stratum.tools.tool_decisions import run_create_decision, run_resolve_decision

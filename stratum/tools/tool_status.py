@@ -4,6 +4,7 @@ from pathlib import Path
 
 from ..assurance import ASSURANCE_POLICY_VERSION
 from ..common import json_safe
+from ..data.splitter import file_sha256
 from ..integrations import PROVIDER_CAPABILITIES
 from ..integrations.pandera_data import pandera_runtime_mismatches
 from ..session import (
@@ -144,6 +145,92 @@ def _assurance_handoff(records: dict) -> dict:
     return records
 
 
+def _refresh_assessment_freshness(sid: str, dataset_path: str, records: dict) -> dict:
+    active = [
+        item for item in records.get("assessments", [])
+        if item.get("status") in {"planned", "blocked", "ready_for_training"}
+    ]
+    if not active:
+        return {"status": "not_assessed", "assessments": []}
+
+    source_path = Path(dataset_path).expanduser().resolve() if dataset_path else None
+    try:
+        source_sha256 = file_sha256(source_path) if source_path else None
+    except OSError:
+        source_sha256 = None
+
+    checks = []
+    for assessment in active:
+        reasons = []
+        if source_sha256 is None:
+            reason = "The session source dataset is unavailable; rerun profiling and assessment."
+            invalidated = invalidate_assessments(
+                sid,
+                trigger="source_unavailable",
+                reason=reason,
+                experiment_id=assessment["experiment_id"],
+            )
+            reasons.append(reason)
+        elif assessment.get("data_fingerprint") != source_sha256:
+            reason = "The source dataset fingerprint changed after assessment; reassess the experiment."
+            invalidated = invalidate_assessments(
+                sid,
+                trigger="source_fingerprint_changed",
+                reason=reason,
+                experiment_id=assessment["experiment_id"],
+                changed_data_fingerprint=source_sha256,
+            )
+            reasons.append(reason)
+        elif assessment.get("split_id"):
+            invalidated = []
+            from .tool_assurance import _saved_split_integrity_error
+
+            split_error = _saved_split_integrity_error(
+                sid, assessment["split_id"], source_sha256
+            )
+            if split_error:
+                invalidated = invalidate_assessments(
+                    sid,
+                    trigger="split_artifact_changed",
+                    reason=split_error,
+                    experiment_id=assessment["experiment_id"],
+                    split_id=assessment["split_id"],
+                )
+                reasons.append(split_error)
+        else:
+            invalidated = []
+
+        provider_mismatches = (
+            pandera_runtime_mismatches(
+                records.get("provider_executions", []), assessment["assessment_id"]
+            )
+            if assessment.get("status") == "ready_for_training" else []
+        )
+        if provider_mismatches:
+            reason = "The Pandera or pandas runtime differs from the environment recorded during assessment; rerun the assessment."
+            provider_invalidations = invalidate_assessments(
+                sid,
+                trigger="provider_compatibility_changed",
+                reason=reason,
+                experiment_id=assessment["experiment_id"],
+                split_id=assessment.get("split_id"),
+            )
+            invalidated.extend(provider_invalidations)
+            reasons.append(reason)
+
+        checks.append({
+            "assessment_id": assessment["assessment_id"],
+            "status": "stale" if reasons else "current",
+            "reasons": reasons,
+            "invalidated_assessment_ids": sorted({item["assessment_id"] for item in invalidated}),
+        })
+
+    return {
+        "status": "stale" if any(item["status"] == "stale" for item in checks) else "current",
+        "assessments": checks,
+    }
+
+
 def run_status(sid: str | None = None, file: str | None = None) -> dict:
     session = get_session(sid) if sid else None
     if session is None and file:
@@ -158,20 +245,9 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
         policy_version=ASSURANCE_POLICY_VERSION,
     )
     assurance_records = get_assurance_records(sid)
-    for assessment in assurance_records["assessments"]:
-        if assessment.get("status") != "ready_for_training":
-            continue
-        mismatches = pandera_runtime_mismatches(
-            assurance_records["provider_executions"], assessment["assessment_id"]
-        )
-        if mismatches:
-            invalidate_assessments(
-                sid,
-                trigger="provider_compatibility_changed",
-                reason="The Pandera or pandas runtime differs from the environment recorded during assessment; rerun the assessment.",
-                experiment_id=assessment["experiment_id"],
-                split_id=assessment.get("split_id"),
-            )
+    source_freshness = _refresh_assessment_freshness(
+        sid, session.get("dataset_path") or "", assurance_records
+    )
     runs = get_session_runs(sid)
     artifacts = get_artifacts(sid)
     best = _best_run(runs)
@@ -266,4 +342,5 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
             latest_provider_health[name] for name in sorted(latest_provider_health)
         ],
         "assurance": assurance,
+        "source_freshness": source_freshness,
     })

@@ -319,6 +319,9 @@ coordination, not a distributed database or high-availability deployment.
    API/version and pandas version with the current runtime; a change stales the
    assessment and requires reassessment. This compatibility rule is part of
    assurance policy version `1.1.0`; older assessments are invalidated.
+   `stratum_status` also checks the session source fingerprint and saved split
+   checksums and returns `source_freshness`; missing or changed inputs stale
+   affected planned/approved assessments before training is attempted.
    Status and report responses annotate each finding/provider/evidence record
    with its parent assessment state so historical `executed` provider work is
    not confused with current evidence. They also expose the latest recorded
