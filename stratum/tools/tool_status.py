@@ -4,6 +4,7 @@ from pathlib import Path
 
 from ..assurance import ASSURANCE_POLICY_VERSION
 from ..common import json_safe
+from ..integrations import PROVIDER_CAPABILITIES
 from ..session import (
     get_artifacts,
     get_assurance_records,
@@ -165,6 +166,8 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
     best_metric, best_value, best_direction = _primary_metric(best) if best else (None, None, "maximize")
     latest_provider_health = {}
     for check in get_provider_health():
+        if check["provider"] not in PROVIDER_CAPABILITIES:
+            continue
         latest_provider_health[check["provider"]] = check
     evaluation = (best or {}).get("evaluation") or {}
     baseline_metrics = (evaluation.get("baseline") or {}).get("metrics") or {}

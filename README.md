@@ -311,7 +311,8 @@ coordination, not a distributed database or high-availability deployment.
    Status and report responses annotate each finding/provider/evidence record
    with its parent assessment state so historical `executed` provider work is
    not confused with current evidence. They also expose the latest recorded
-   provider-health checks with timestamps; these are not live health probes.
+   health checks for implemented adapters with timestamps; these verify the
+   adapter API, not remote backend connectivity or live service health.
    A `ready_for_training` result authorizes only that
    dataset fingerprint and split; rejected or unlisted features are not used
    for the planned experiment. Findings remain visible and unresolved/high-risk

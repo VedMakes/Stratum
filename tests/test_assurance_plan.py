@@ -78,8 +78,24 @@ def test_mcp_assurance_plan_binds_real_source_and_preserves_unknowns(tmp_path):
     from stratum.tools.tool_status import run_status
     status = run_status(sid=profile["sid"])
     health = status["provider_health_checks"]
-    assert {item["provider"] for item in health} == {"evidently", "mlflow", "pandera"}
+    assert {item["provider"] for item in health} == {"mlflow", "pandera"}
     assert all(item["checked_at"] for item in health)
+    for item in health:
+        if item["status"] == "available":
+            assert item["capabilities"]
+        else:
+            assert item["capabilities"] == []
+    from stratum.assurance import ProviderHealth
+    from stratum.session import save_provider_health
+    save_provider_health(ProviderHealth(
+        provider="evidently", installed=True, version="0.0.0",
+        capabilities=["evaluation", "drift"], status="available",
+        checked_at="2025-01-01T00:00:00+00:00", detail=None,
+    ))
+    refreshed = run_status(sid=profile["sid"])
+    assert {item["provider"] for item in refreshed["provider_health_checks"]} == {
+        "mlflow", "pandera",
+    }
 
 
 def test_assurance_plan_rejects_wrong_session_dataset_and_absent_feature(tmp_path):
@@ -108,6 +124,27 @@ def test_assurance_plan_rejects_wrong_session_dataset_and_absent_feature(tmp_pat
     }))
     assert "model API does not support" in unsupported["error"]
     assert get_experiment_specs(profile["sid"]) == []
+
+
+def test_provider_health_reports_unsupported_api_without_claiming_capabilities(monkeypatch):
+    import stratum.tools.tool_assurance as assurance_tool
+
+    saved = []
+    monkeypatch.setattr(assurance_tool, "version", lambda _package: "0.1")
+    monkeypatch.setattr(assurance_tool, "save_provider_health", saved.append)
+
+    def unavailable_api():
+        raise ImportError("API missing")
+
+    result = assurance_tool._health(
+        "example-provider", "example-distribution", ["example-capability"],
+        "2026-01-01T00:00:00+00:00", unavailable_api,
+    )
+
+    assert result["installed"] is True
+    assert result["status"] == "unsupported"
+    assert result["capabilities"] == []
+    assert saved[0].status == "unsupported"
 
 
 def test_training_cannot_bypass_unfinished_assurance_plan(tmp_path, monkeypatch):

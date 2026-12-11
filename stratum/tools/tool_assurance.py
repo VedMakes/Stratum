@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 import hashlib
 import json
@@ -15,6 +17,7 @@ from ..assurance import (
 from ..data.contracts import build_data_contract, compare_to_contract
 from ..data.splitter import file_sha256
 from ..integrations.pandera_data import PanderaDataContractProvider
+from ..integrations import PROVIDER_CAPABILITIES
 from ..session import (
     finalize_assessment, get_experiment_specs, get_session, get_workflow_blockers,
     invalidate_assessments,
@@ -24,7 +27,10 @@ from ..session import (
 from ..common import json_safe, load_csv, stratum_home
 
 
-def _health(provider: str, package: str, capabilities: list[str], checked_at: str) -> dict:
+def _health(
+    provider: str, package: str, capabilities: list[str], checked_at: str,
+    api_check: Callable[[], None],
+) -> dict:
     try:
         installed_version = version(package)
     except PackageNotFoundError:
@@ -34,16 +40,50 @@ def _health(provider: str, package: str, capabilities: list[str], checked_at: st
             "detail": f"Distribution '{package}' is not installed.",
         }
     else:
-        health = {
-            "provider": provider, "installed": True, "version": installed_version,
-            "capabilities": capabilities, "status": "available", "checked_at": checked_at,
-            "detail": None,
-        }
+        try:
+            api_check()
+        except (ImportError, AttributeError):
+            health = {
+                "provider": provider, "installed": True, "version": installed_version,
+                "capabilities": [], "status": "unsupported", "checked_at": checked_at,
+                "detail": "The installed package does not expose the API Stratum uses.",
+            }
+        except Exception as exc:
+            health = {
+                "provider": provider, "installed": True, "version": installed_version,
+                "capabilities": [], "status": "unavailable", "checked_at": checked_at,
+                "detail": f"Provider API check failed: {type(exc).__name__}.",
+            }
+        else:
+            health = {
+                "provider": provider, "installed": True, "version": installed_version,
+                "capabilities": capabilities, "status": "available", "checked_at": checked_at,
+                "detail": "Integration API is available; backend connectivity is not checked during planning.",
+            }
     from ..assurance import ProviderHealth
     record = ProviderHealth(**health)
     record.validate()
     save_provider_health(record)
     return health
+
+
+def _check_mlflow_api() -> None:
+    from mlflow.tracking import MlflowClient
+
+    if not callable(MlflowClient):
+        raise ImportError("MlflowClient is not callable")
+
+
+def _check_pandera_api() -> None:
+    module = import_module("pandera.pandas")
+    if not hasattr(module, "DataFrameSchema") or not hasattr(module, "Column"):
+        raise ImportError("Pandera pandas schema API is incomplete")
+
+
+_PROVIDER_API_CHECKS = {
+    "mlflow": _check_mlflow_api,
+    "pandera": _check_pandera_api,
+}
 
 
 def _saved_split_integrity_error(sid: str, split_id: str, source_sha256: str) -> str | None:
@@ -156,9 +196,8 @@ def run_assurance_plan(file: str, sid: str, spec: dict) -> dict:
         findings.append(finding.__dict__)
 
     providers = [
-        _health("mlflow", "mlflow", ["tracking", "model_artifacts"], checked_at),
-        _health("pandera", "pandera", ["data_contract"], checked_at),
-        _health("evidently", "evidently", ["evaluation", "drift"], checked_at),
+        _health(provider, provider, list(capabilities), checked_at, _PROVIDER_API_CHECKS[provider])
+        for provider, capabilities in PROVIDER_CAPABILITIES.items()
     ]
     return {
         "sid": sid, "experiment_id": experiment.experiment_id,
