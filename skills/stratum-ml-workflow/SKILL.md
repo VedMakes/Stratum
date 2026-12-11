@@ -31,6 +31,11 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
   `stratum_label_quality`, `stratum_schema_check`, or `stratum_join_check` when
   the question and data warrant them; these tools have different inputs, so
   follow their schemas.
+- If the session dataset is inside a Git or DVC project, call
+  `stratum_lineage` before training and pass its `sid`. It captures a
+  read-only repository snapshot for the exact dataset; missing or failed DVC
+  checks are not evidence of clean lineage. The tool does not pull data,
+  configure remotes, or run pipelines.
 - For a specific binary-outcome relationship, clarify the positive label and
   select only the relevant 1-10 features before calling `stratum_association`.
   Explain effect direction/strength, intervals, support, and adjusted p-values.

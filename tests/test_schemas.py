@@ -5,8 +5,17 @@ from stratum.schemas import ALL_TOOLS
 
 def test_schemas_are_compressed():
     encoded = json.dumps(ALL_TOOLS)
-    assert len(ALL_TOOLS) == 33
+    assert len(ALL_TOOLS) == 34
     assert len(encoded) / 4 < 8500
+
+
+def test_lineage_tool_is_registered_and_explicit_about_optional_dvc():
+    from stratum.mcp_server import HANDLERS
+
+    schema = next(tool for tool in ALL_TOOLS if tool["name"] == "stratum_lineage")
+    assert schema["inputSchema"]["required"] == ["file"]
+    assert "not assessed" in schema["description"]
+    assert "stratum_lineage" in HANDLERS
 
 
 def test_split_and_train_schemas_expose_saved_split_workflow():

@@ -27,3 +27,13 @@ class TrackingProvider(Protocol):
     ) -> dict:
         """Log a run idempotently and return stable external references."""
 
+
+class DatasetLineageProvider(Protocol):
+    """Read repository and data-version state without changing it."""
+
+    name: str
+    capability: str
+
+    def inspect(self, file: str) -> dict:
+        """Return local repository references and explicit provider status."""
+

@@ -66,6 +66,7 @@ python -m pip install -e ".[smote]"
 python -m pip install -e ".[visualization]"
 python -m pip install -e ".[stratum,llm-openai]"  # MCP plus OpenAI-backed tools
 python -m pip install -e ".[stratum,assurance]"   # MCP plus MLflow and Pandera
+python -m pip install 'dvc>=3.9,<4'               # optional DVC lineage CLI
 ```
 
 The built-in `auto` model selection only uses models available in the current
@@ -283,6 +284,11 @@ coordination, not a distributed database or high-availability deployment.
    training provenance, while changed source files or a mismatched output remain
    visible as such. This check does not decide whether a many-to-many join is
    appropriate for the domain.
+   If the dataset is in a Git or DVC project, call `stratum_lineage` before
+   training. It records the dataset digest, Git commit/worktree state, DVC
+   metadata hashes, and local DVC status. DVC checks are read-only and do not
+   access remotes; without the DVC CLI, DVC state remains explicitly
+   `not_installed`/`not_assessed`.
    For a specific binary-outcome question, use `stratum_association` only after
    choosing the positive label and 1-10 relevant features. Numeric features use
    Cliff's delta; categorical features use Cramer's V. Results include
@@ -422,6 +428,7 @@ Data and guardrail tools:
 - `stratum_label_quality`
 - `stratum_contamination`
 - `stratum_join_check`
+- `stratum_lineage`
 
 Modelling and analysis tools:
 

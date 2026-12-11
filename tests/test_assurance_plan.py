@@ -78,7 +78,7 @@ def test_mcp_assurance_plan_binds_real_source_and_preserves_unknowns(tmp_path):
     from stratum.tools.tool_status import run_status
     status = run_status(sid=profile["sid"])
     health = status["provider_health_checks"]
-    assert {item["provider"] for item in health} == {"mlflow", "pandera"}
+    assert {item["provider"] for item in health} == {"mlflow", "pandera", "dvc"}
     assert all(item["checked_at"] for item in health)
     for item in health:
         if item["status"] == "available":
@@ -94,7 +94,7 @@ def test_mcp_assurance_plan_binds_real_source_and_preserves_unknowns(tmp_path):
     ))
     refreshed = run_status(sid=profile["sid"])
     assert {item["provider"] for item in refreshed["provider_health_checks"]} == {
-        "mlflow", "pandera",
+        "mlflow", "pandera", "dvc",
     }
 
 

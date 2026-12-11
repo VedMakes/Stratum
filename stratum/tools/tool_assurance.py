@@ -6,6 +6,7 @@ from importlib.metadata import PackageNotFoundError, version
 import hashlib
 import json
 import os
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 import uuid
@@ -80,9 +81,15 @@ def _check_pandera_api() -> None:
         raise ImportError("Pandera pandas schema API is incomplete")
 
 
+def _check_dvc_api() -> None:
+    if not shutil.which("dvc"):
+        raise ImportError("DVC CLI is not on PATH")
+
+
 _PROVIDER_API_CHECKS = {
     "mlflow": _check_mlflow_api,
     "pandera": _check_pandera_api,
+    "dvc": _check_dvc_api,
 }
 
 

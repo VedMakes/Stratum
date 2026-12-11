@@ -33,6 +33,7 @@ from .tools.tool_freeze_candidate import run_freeze_candidate
 from .tools.tool_join_check import run_join_check
 from .tools.tool_label_quality import run_label_quality
 from .tools.tool_leakage_deep import run_leakage_deep
+from .tools.tool_lineage import run_lineage
 from .tools.tool_predict import run_predict
 from .tools.tool_profile import run_profile
 from .tools.tool_recommend import run_recommend
@@ -62,6 +63,7 @@ HANDLERS = {
     "stratum_label_quality": run_label_quality,
     "stratum_contamination": run_contamination,
     "stratum_join_check": run_join_check,
+    "stratum_lineage": run_lineage,
     "stratum_create_decision": run_create_decision,
     "stratum_decisions": run_decisions,
     "stratum_resolve_decision": run_resolve_decision,

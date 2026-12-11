@@ -96,4 +96,4 @@ packages = [
 MLProj = "."
 
 [tool.pytest.ini_options]
-pythonpath = [".."]
+pythonpath = [".", ".."]

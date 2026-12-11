@@ -47,4 +47,4 @@ create_model("random_forest", "classification")
 
 def test_pytest_can_import_root_package_from_repo():
     config = _project()
-    assert config["tool"]["pytest"]["ini_options"]["pythonpath"] == [".."]
+    assert config["tool"]["pytest"]["ini_options"]["pythonpath"] == [".", ".."]

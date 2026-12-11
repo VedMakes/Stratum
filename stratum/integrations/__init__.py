@@ -3,5 +3,6 @@
 PROVIDER_CAPABILITIES = {
     "mlflow": ("tracking", "model_artifacts"),
     "pandera": ("data_contract",),
+    "dvc": ("dataset_lineage",),
 }
 

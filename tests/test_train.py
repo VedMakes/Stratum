@@ -117,6 +117,7 @@ def test_train_uses_holdout_and_persists(binary_csv, monkeypatch, tmp_path):
         "parent_model_id": None,
         "parent_artifact_sha256": None,
         "decision_ids": [],
+        "repository_snapshots": [],
         "join_checks": [{
             "artifact_id": provenance["lineage"]["join_checks"][0]["artifact_id"],
             "output_binding": join_check["output_binding"],

@@ -103,6 +103,21 @@ def _join_check_lineage(sid: str, dataset_sha256: str) -> list[dict]:
     return checks
 
 
+def _repository_lineage(sid: str, dataset_sha256: str) -> list[dict]:
+    snapshots = []
+    for artifact in get_artifacts(sid, kind="repository_lineage"):
+        metadata = artifact.get("metadata") or {}
+        if metadata.get("dataset_sha256") != dataset_sha256:
+            continue
+        snapshots.append({
+            "artifact_id": artifact["artifact_id"],
+            "captured_at": artifact["created_at"],
+            "git": metadata.get("git", {}),
+            "dvc": metadata.get("dvc", {}),
+        })
+    return snapshots
+
+
 def _load_saved_split(file: str, target: str, sid: str, split_id: str):
     manifest = _find_split_manifest(sid, split_id)
     if not manifest:
@@ -558,6 +573,9 @@ def run_train(
         drift_reference_df=X_train,
     )
     provenance["lineage"]["join_checks"] = _join_check_lineage(
+        sid, provenance["dataset"]["sha256"]
+    )
+    provenance["lineage"]["repository_snapshots"] = _repository_lineage(
         sid, provenance["dataset"]["sha256"]
     )
     save_artifact(
