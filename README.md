@@ -346,7 +346,9 @@ SQLite; on POSIX systems, the database file is restricted to the current OS user
    `stratum_report` expose the MLflow run and artifact references. If the local
    model file is missing or fails its hash check, Stratum can recover the
    recorded MLflow artifact only after its bytes match the saved provenance
-   hash.
+   hash. MLflow HTTP request duration and retries can be tuned with its standard
+   `MLFLOW_HTTP_REQUEST_TIMEOUT` and `MLFLOW_HTTP_REQUEST_MAX_RETRIES` settings;
+   configure them for the latency and availability of a remote backend.
    For a final evaluation claim, freeze the selected artifact with
    `stratum_freeze_candidate`, then call `stratum_validate` with
    `purpose="final"` on a separate, previously unused labeled dataset. Stratum

@@ -1,5 +1,8 @@
 import hashlib
 import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import joblib
@@ -99,6 +102,60 @@ def test_mlflow_configuration_digest_excludes_uri_credentials_and_query_secrets(
     )
 
     assert first == second
+
+
+def test_mlflow_remote_timeout_is_reported_as_unavailable(tmp_path, monkeypatch):
+    pytest.importorskip("mlflow")
+
+    class SlowTrackingEndpoint(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self._delay_response()
+
+        def do_POST(self):
+            self._delay_response()
+
+        def _delay_response(self):
+            time.sleep(2.5)
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            try:
+                self.wfile.write(b"{}")
+            except BrokenPipeError:
+                pass
+
+        def log_message(self, format, *args):
+            pass
+
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), SlowTrackingEndpoint)
+    except PermissionError as exc:
+        pytest.skip(f"loopback sockets are unavailable in this environment: {exc}")
+    server.daemon_threads = True
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    monkeypatch.setenv("STRATUM_MLFLOW_TRACKING_URI", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.delenv("STRATUM_MLFLOW_ARTIFACT_ROOT", raising=False)
+    monkeypatch.setenv("MLFLOW_HTTP_REQUEST_TIMEOUT", "1")
+    monkeypatch.setenv("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "0")
+    model_path = tmp_path / "model.bin"
+    model_path.write_bytes(b"model artifact")
+
+    started = time.monotonic()
+    try:
+        result = MLflowTrackingProvider().log_run(
+            model_id="slow_backend", model_path=str(model_path), metrics={},
+            parameters={}, tags={}, manifest={},
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=2)
+
+    elapsed = time.monotonic() - started
+    assert result["status"] == "unavailable"
+    assert result["error"]
+    assert elapsed < 2.25
 
 
 def test_missing_mlflow_is_reported_as_not_installed(monkeypatch, tmp_path):
