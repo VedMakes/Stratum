@@ -52,18 +52,30 @@ class PanderaDataContractProvider:
                 "missing_contract_columns": missing_specs,
             }
 
-        schema = pa.DataFrameSchema(
-            {
-                name: pa.Column(
-                    dtype=contract_columns[name]["dtype"],
-                    nullable=True,
-                    required=True,
-                )
-                for name in features
-            },
-            strict=False,
-            coerce=False,
-        )
+        try:
+            schema = pa.DataFrameSchema(
+                {
+                    name: pa.Column(
+                        dtype=contract_columns[name]["dtype"],
+                        nullable=True,
+                        required=True,
+                    )
+                    for name in features
+                },
+                strict=False,
+                coerce=False,
+            )
+        except Exception as exc:
+            return {
+                "provider": self.name,
+                "provider_version": provider_version,
+                "capability": self.capability,
+                "status": "misconfigured",
+                "finding_status": "not_assessed",
+                "issues": [],
+                "detail": type(exc).__name__,
+            }
+
         try:
             schema.validate(frame, lazy=True)
         except pa.errors.SchemaErrors as exc:

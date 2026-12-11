@@ -46,3 +46,14 @@ def test_missing_provider_is_not_assessed_not_pass(monkeypatch):
 
     assert result["status"] == "not_installed"
     assert result["finding_status"] == "not_assessed"
+
+
+def test_invalid_saved_dtype_is_misconfigured_without_escaping_provider_boundary():
+    pytest.importorskip("pandera.pandas")
+    result = PanderaDataContractProvider().validate(
+        _contract("not-a-real-dtype"), pd.DataFrame({"feature": [1]}),
+    )
+
+    assert result["status"] == "misconfigured"
+    assert result["finding_status"] == "not_assessed"
+    assert result["detail"] == "TypeError"
