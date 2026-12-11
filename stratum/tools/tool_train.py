@@ -13,7 +13,7 @@ from sklearn.tree import DecisionTreeClassifier, export_text
 from ..common import load_csv, stratum_home
 from ..core import core_policy, core_train
 from ..data.contracts import build_data_contract
-from ..data.splitter import file_sha256, frame_fingerprint
+from ..data.splitter import file_sha256, frame_fingerprint, rowset_fingerprint
 from .eval_common import (
     calibration_bins,
     evaluation_warnings,
@@ -23,6 +23,7 @@ from .eval_common import (
 )
 from ..session import (
     ensure_session,
+    finalize_evaluation_use,
     get_artifacts,
     get_assurance_records,
     get_decisions,
@@ -30,9 +31,11 @@ from ..session import (
     get_session_by_file,
     get_workflow_blockers,
     save_artifact,
+    save_evaluation_use,
     save_run,
 )
 from ..provenance import artifact_record, build_run_provenance
+from ..assurance import EvaluationUse
 
 
 def _error_summary(result, X_test: pd.DataFrame, y_test: pd.Series, task: str) -> str:
@@ -194,6 +197,7 @@ def run_train(
         }
     experiment_specs = get_experiment_specs(sid)
     active_spec = None
+    active_assessment = None
     if experiment_specs:
         available_experiments = {item["experiment_id"] for item in experiment_specs}
         if experiment_id is None:
@@ -231,6 +235,7 @@ def run_train(
                 "recommended_action": "complete_assurance_assessment",
             }
         active_spec = latest_spec
+        active_assessment = current_assessment
         if target != active_spec["target_column"]:
             return {
                 "error": "Requested target conflicts with the active assurance specification.",
@@ -357,6 +362,10 @@ def run_train(
         cv_splitter = TimeSeriesSplit(n_splits=n_splits)
         split_metadata["cv_strategy"] = "time_series"
         split_metadata["cv_splits"] = n_splits
+    evaluation_use = None
+    evaluation_use_recorded = False
+    evaluation_reuse_count = 0
+    model_id = None
     try:
         training_started = time.perf_counter()
         result = core_train()(
@@ -372,8 +381,26 @@ def run_train(
             metric_direction=metric_direction,
         )
         training_wall_seconds = time.perf_counter() - training_started
+        model_id = f"run_{uuid.uuid4().hex[:12]}"
+        evaluation_frame = pd.concat([X_test, y_test.rename(target)], axis=1)
+        evaluation_use = EvaluationUse(
+            use_id=f"eval_{uuid.uuid4().hex[:12]}", sid=sid, model_id=model_id,
+            dataset_fingerprint=file_sha256(file),
+            evaluation_fingerprint=rowset_fingerprint(evaluation_frame),
+            target_column=target, purpose="selection", status="started",
+            created_at=pd.Timestamp.now(tz="UTC").isoformat(),
+            split_id=split_metadata.get("split_id"),
+            experiment_id=active_spec["experiment_id"] if active_spec else None,
+            spec_version=active_spec["version"] if active_spec else None,
+        )
+        evaluation_reuse_count = save_evaluation_use(evaluation_use)
+        evaluation_use_recorded = True
         metrics = result.evaluate(X_test, y_test)
         evaluation = _baseline_evaluation(selected_task, y_train, y_test, metrics)
+        if evaluation_reuse_count:
+            evaluation["warnings"].append(
+                "This source dataset or exact evaluation rows were used in an earlier evaluation; treat the score as selection evidence, not an untouched final result."
+            )
         predictions = np.asarray(result.predict(X_test))
         if selected_task == "regression":
             evaluation["residuals"] = residual_summary(y_test, predictions)
@@ -402,8 +429,11 @@ def run_train(
         top_features = result.get_feature_importance(X_test, y_test)[:20]
         tree_summary = _error_summary(result, X_test, y_test, selected_task)
     except Exception as exc:
+        if evaluation_use_recorded:
+            finalize_evaluation_use(sid, evaluation_use.use_id, "failed")
         return {"error": f"Training failed: {type(exc).__name__}: {exc}"}
-    model_id = f"run_{uuid.uuid4().hex[:12]}"
+    if evaluation_use_recorded:
+        finalize_evaluation_use(sid, evaluation_use.use_id, "completed")
     model_dir = stratum_home() / "models"
     model_dir.mkdir(parents=True, exist_ok=True)
     artifact_path = model_dir / f"{model_id}.joblib"
@@ -431,6 +461,12 @@ def run_train(
         "cv_strategy": split_metadata.get("cv_strategy", "configured_by_training_policy"),
         "cross_validation_enabled": bool(policy.crossval or cv_splitter is not None),
     }
+    if active_spec:
+        training_policy["assurance"] = {
+            "experiment_id": active_spec["experiment_id"],
+            "spec_version": active_spec["version"],
+            "assessment_id": active_assessment["assessment_id"],
+        }
     provenance = build_run_provenance(
         df=df,
         source_path=file,
@@ -476,6 +512,12 @@ def run_train(
         "training_policy": training_policy,
         "split_metadata": split_metadata,
         "evaluation": evaluation,
+        "evaluation_use": {
+            "use_id": evaluation_use.use_id if evaluation_use else None,
+            "purpose": evaluation_use.purpose if evaluation_use else None,
+            "status": "completed" if evaluation_use else "not_recorded",
+            "prior_uses": evaluation_reuse_count,
+        },
         "provenance": provenance,
     }
     save_run(sid, model_id, result, metrics, metadata=metadata)

@@ -163,6 +163,68 @@ class ProviderExecution:
 
 
 @dataclass(frozen=True)
+class EvaluationUse:
+    use_id: str
+    sid: str
+    model_id: str
+    dataset_fingerprint: str
+    evaluation_fingerprint: str
+    target_column: str
+    purpose: str
+    status: str
+    created_at: str
+    split_id: str | None = None
+    experiment_id: str | None = None
+    spec_version: int | None = None
+    candidate_fingerprint: str | None = None
+    schema_version: int = 1
+
+    def validate(self) -> None:
+        _positive_version(self.schema_version)
+        for name in ("use_id", "sid", "model_id", "dataset_fingerprint",
+                     "evaluation_fingerprint", "target_column", "created_at"):
+            _required(getattr(self, name), name)
+        if self.purpose not in {"selection", "validation", "final"}:
+            raise ValueError("purpose must be selection, validation, or final")
+        if self.status not in {"started", "completed", "failed"}:
+            raise ValueError("status must be started, completed, or failed")
+        if self.spec_version is not None:
+            _positive_version(self.spec_version, "spec_version")
+        if self.purpose == "final" and not self.candidate_fingerprint:
+            raise ValueError("final evaluation use requires a frozen candidate fingerprint")
+
+
+@dataclass(frozen=True)
+class CandidateFreeze:
+    freeze_id: str
+    sid: str
+    model_id: str
+    candidate_fingerprint: str
+    artifact_sha256: str
+    dataset_fingerprint: str
+    target_column: str
+    feature_names: list[str]
+    metric: str
+    metric_direction: str
+    frozen_at: str
+    experiment_id: str | None = None
+    spec_version: int | None = None
+    schema_version: int = 1
+
+    def validate(self) -> None:
+        _positive_version(self.schema_version)
+        for name in ("freeze_id", "sid", "model_id", "candidate_fingerprint", "artifact_sha256",
+                     "dataset_fingerprint", "target_column", "metric", "frozen_at"):
+            _required(getattr(self, name), name)
+        if self.metric_direction not in {"minimize", "maximize"}:
+            raise ValueError("metric_direction must be minimize or maximize")
+        if not isinstance(self.feature_names, list) or not self.feature_names:
+            raise ValueError("feature_names must be a non-empty list")
+        if self.spec_version is not None:
+            _positive_version(self.spec_version, "spec_version")
+
+
+@dataclass(frozen=True)
 class ProviderHealth:
     provider: str
     installed: bool

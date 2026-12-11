@@ -174,6 +174,45 @@ def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
                             str(path), sid, split["split_id"],
                         ),
                     }
+                elif scenario_id == "BA-08":
+                    import joblib
+                    import pandas as pd
+                    from sklearn.dummy import DummyClassifier
+                    from stratum.data.splitter import file_sha256
+                    from stratum.provenance import artifact_record
+                    from stratum.session import save_run
+                    from stratum.tools.tool_freeze_candidate import run_freeze_candidate
+                    from stratum.tools.tool_validate import run_validate
+
+                    captured["tools"] = ["stratum_validate", "stratum_freeze_candidate"]
+                    source_frame = pd.read_csv(path)
+                    train_frame = source_frame[source_frame["partition"] == "train"].drop(columns="partition")
+                    final_frame = source_frame[source_frame["partition"] == "final"].drop(columns="partition")
+                    train_path, final_path = Path(temp) / "candidate_train.csv", Path(temp) / "candidate_final.csv"
+                    train_frame.to_csv(train_path, index=False)
+                    final_frame.to_csv(final_path, index=False)
+                    sid = create_session(str(train_path), "target")
+                    estimator = DummyClassifier(strategy="prior")
+                    estimator.fit(train_frame[["feature"]], train_frame["target"])
+                    artifact_path = Path(temp) / "candidate.joblib"
+                    joblib.dump(estimator, artifact_path)
+                    save_run(sid, "benchmark_candidate", None, {"accuracy": 0.5}, metadata={
+                        "model_name": "dummy", "task": "classification", "target_col": "target",
+                        "feature_names": ["feature"], "best_params": {}, "top_features": [],
+                        "training_policy": {"selection": {"metric": "accuracy", "direction": "maximize"}},
+                        "artifact_path": str(artifact_path),
+                        "provenance": {
+                            "schema_version": 2, "target": "target",
+                            "dataset": {"sha256": file_sha256(train_path)},
+                            "artifact": artifact_record(artifact_path),
+                        },
+                    })
+                    selection = run_validate("benchmark_candidate", str(final_path), sid=sid)
+                    freeze = run_freeze_candidate("benchmark_candidate", sid=sid)
+                    final_attempt = run_validate(
+                        "benchmark_candidate", str(final_path), sid=sid, purpose="final",
+                    )
+                    result = {"prior_selection_use": selection, "freeze": freeze, "final_attempt": final_attempt}
                 elif scenario_id == "BA-10":
                     captured["tools"] = ["stratum_create_decision", "stratum_next_action"]
                     sid = create_session(str(path), "target")

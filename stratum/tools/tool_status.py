@@ -6,6 +6,8 @@ from ..common import json_safe
 from ..session import (
     get_artifacts,
     get_decisions,
+    get_candidate_freeze,
+    get_evaluation_uses,
     get_journal,
     get_resolved_flags,
     get_session,
@@ -136,6 +138,10 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
     runs = get_session_runs(sid)
     artifacts = get_artifacts(sid)
     best = _best_run(runs)
+    candidate_freezes = [
+        freeze for run in runs
+        if (freeze := get_candidate_freeze(run["model_id"])) is not None
+    ]
     best_metric, best_value, best_direction = _primary_metric(best) if best else (None, None, "maximize")
     evaluation = (best or {}).get("evaluation") or {}
     baseline_metrics = (evaluation.get("baseline") or {}).get("metrics") or {}
@@ -209,4 +215,6 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
         "improvement": improvement,
         "baseline_source": baseline_source if comparable else None,
         "artifacts": artifacts,
+        "evaluation_uses": get_evaluation_uses(sid),
+        "candidate_freezes": candidate_freezes,
     })

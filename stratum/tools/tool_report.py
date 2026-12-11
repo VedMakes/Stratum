@@ -78,5 +78,7 @@ def run_report(sid: str | None = None, file: str | None = None) -> dict:
         ],
         "engineered_features": status["engineered_features"],
         "diagnostics": diagnostics,
+        "evaluation_uses": status.get("evaluation_uses", []),
+        "candidate_freezes": status.get("candidate_freezes", []),
         "recommended_next_actions": recommended_next_actions,
     })

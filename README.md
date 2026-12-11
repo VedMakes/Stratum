@@ -313,6 +313,12 @@ SQLite; on POSIX systems, the database file is restricted to the current OS user
    Training defaults to accuracy for classification and RMSE for regression;
    pass `metric` and optionally `metric_direction` to state another tuning
    objective. The chosen objective is saved separately from holdout metrics.
+   For a final evaluation claim, freeze the selected artifact with
+   `stratum_freeze_candidate`, then call `stratum_validate` with
+   `purpose="final"` on a separate, previously unused labeled dataset. Stratum
+   records evaluation-set use and permits a final evaluation only once;
+   reused data remains validation evidence, not an untouched final result.
+   `stratum_status` and `stratum_report` expose the use ledger and freezes.
    Run and compare outputs include local training time and warm batch inference
    latency as hardware-dependent context, not as a combined model score.
    Stability evaluation reuses the saved split design:
@@ -362,6 +368,7 @@ Modelling and analysis tools:
 - `stratum_recommend`
 - `stratum_train`
 - `stratum_validate`
+- `stratum_freeze_candidate`
 - `stratum_segments`
 - `stratum_group_evaluation`
 - `stratum_stability`

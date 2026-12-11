@@ -9,7 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from .common import json_safe, stratum_home
-from .assurance import AssuranceAssessment, EvidenceRef, ExperimentSpec, Finding, ProviderExecution, ProviderHealth
+from .assurance import (
+    AssuranceAssessment, CandidateFreeze, EvaluationUse, EvidenceRef, ExperimentSpec,
+    Finding, ProviderExecution, ProviderHealth,
+)
 
 
 CREATE_SESSIONS = """
@@ -85,6 +88,18 @@ CREATE TABLE IF NOT EXISTS provider_health (
     id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL,
     schema_version INTEGER NOT NULL, payload TEXT NOT NULL, checked_at TEXT NOT NULL
 );"""
+CREATE_EVALUATION_USES = """
+CREATE TABLE IF NOT EXISTS evaluation_uses (
+    use_id TEXT PRIMARY KEY, sid TEXT NOT NULL, model_id TEXT NOT NULL,
+    dataset_fingerprint TEXT NOT NULL, evaluation_fingerprint TEXT NOT NULL,
+    purpose TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);"""
+CREATE_CANDIDATE_FREEZES = """
+CREATE TABLE IF NOT EXISTS candidate_freezes (
+    model_id TEXT PRIMARY KEY, freeze_id TEXT NOT NULL UNIQUE, sid TEXT NOT NULL,
+    candidate_fingerprint TEXT NOT NULL, payload TEXT NOT NULL, frozen_at TEXT NOT NULL
+);"""
 
 RUN_COLUMNS = {
     "dataset_path": "TEXT",
@@ -151,6 +166,7 @@ def _initialize(conn: sqlite3.Connection) -> None:
         CREATE_DECISIONS, CREATE_JOURNAL, CREATE_EXPERIMENT_SPECS,
         CREATE_ASSESSMENTS, CREATE_EVIDENCE, CREATE_FINDINGS,
         CREATE_PROVIDER_EXECUTIONS, CREATE_PROVIDER_HEALTH,
+        CREATE_EVALUATION_USES, CREATE_CANDIDATE_FREEZES,
     ):
         conn.execute(statement)
     existing = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
@@ -240,6 +256,99 @@ def finalize_assessment(
             "UPDATE assurance_assessments SET payload=? WHERE assessment_id=? AND sid=?",
             (json.dumps(json_safe(payload)), assessment_id, sid),
         )
+
+
+def save_candidate_freeze(freeze: CandidateFreeze, db_path: str | Path | None = None) -> None:
+    payload = _record_payload(freeze, CandidateFreeze)
+    with _connect(db_path) as conn:
+        if not conn.execute("SELECT 1 FROM sessions WHERE sid=?", (freeze.sid,)).fetchone():
+            raise ValueError(f"Session '{freeze.sid}' not found")
+        run = conn.execute("SELECT sid FROM runs WHERE model_id=?", (freeze.model_id,)).fetchone()
+        if not run or run["sid"] != freeze.sid:
+            raise ValueError("Candidate freeze must reference a saved run in the same session")
+        try:
+            conn.execute(
+                "INSERT INTO candidate_freezes VALUES (?, ?, ?, ?, ?, ?)",
+                (freeze.model_id, freeze.freeze_id, freeze.sid, freeze.candidate_fingerprint,
+                 json.dumps(payload), freeze.frozen_at),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"Model '{freeze.model_id}' is already frozen") from exc
+
+
+def get_candidate_freeze(model_id: str, db_path: str | Path | None = None) -> dict | None:
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT payload FROM candidate_freezes WHERE model_id=?", (model_id,)).fetchone()
+    return json.loads(row["payload"]) if row else None
+
+
+def save_evaluation_use(use: EvaluationUse, db_path: str | Path | None = None) -> int:
+    payload = _record_payload(use, EvaluationUse)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM sessions WHERE sid=?", (use.sid,)).fetchone():
+            raise ValueError(f"Session '{use.sid}' not found")
+        run = conn.execute("SELECT sid FROM runs WHERE model_id=?", (use.model_id,)).fetchone()
+        if run and run["sid"] != use.sid:
+            raise ValueError("Evaluation use must reference a saved run in the same session")
+        if use.purpose != "selection" and not run:
+            raise ValueError("Validation use must reference a saved run in the same session")
+        prior_rows = conn.execute(
+            "SELECT payload FROM evaluation_uses WHERE sid=? AND "
+            "(dataset_fingerprint=? OR evaluation_fingerprint=?)",
+            (use.sid, use.dataset_fingerprint, use.evaluation_fingerprint),
+        ).fetchall()
+        prior = [json.loads(row["payload"]) for row in prior_rows]
+        if use.purpose == "final":
+            freeze = conn.execute(
+                "SELECT payload FROM candidate_freezes WHERE model_id=? AND sid=?",
+                (use.model_id, use.sid),
+            ).fetchone()
+            if not freeze:
+                raise ValueError("Final evaluation requires the candidate to be frozen first")
+            frozen = json.loads(freeze["payload"])
+            if frozen["candidate_fingerprint"] != use.candidate_fingerprint:
+                raise ValueError("Final evaluation candidate differs from the frozen artifact")
+            if prior:
+                raise ValueError("Evaluation data was already used; it cannot support an untouched final evaluation")
+        conn.execute(
+            "INSERT INTO evaluation_uses VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (use.use_id, use.sid, use.model_id, use.dataset_fingerprint,
+             use.evaluation_fingerprint, use.purpose, use.status,
+             json.dumps(payload), use.created_at),
+        )
+        return len(prior)
+
+
+def finalize_evaluation_use(
+    sid: str, use_id: str, status: str, db_path: str | Path | None = None,
+) -> None:
+    if status not in {"completed", "failed"}:
+        raise ValueError("final evaluation-use status must be completed or failed")
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT payload FROM evaluation_uses WHERE use_id=? AND sid=?", (use_id, sid)
+        ).fetchone()
+        if not row:
+            raise ValueError("Evaluation use was not found in this session")
+        payload = json.loads(row["payload"])
+        if payload["status"] != "started":
+            raise ValueError("Only a started evaluation use can be finalized")
+        payload["status"] = status
+        use = EvaluationUse(**payload)
+        use.validate()
+        conn.execute(
+            "UPDATE evaluation_uses SET status=?, payload=? WHERE use_id=? AND sid=?",
+            (status, json.dumps(json_safe(payload)), use_id, sid),
+        )
+
+
+def get_evaluation_uses(sid: str, db_path: str | Path | None = None) -> list[dict]:
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT payload FROM evaluation_uses WHERE sid=? ORDER BY created_at, rowid", (sid,)
+        ).fetchall()
+    return [json.loads(row["payload"]) for row in rows]
 
 
 def save_evidence_ref(sid: str, evidence: EvidenceRef, db_path: str | Path | None = None) -> None:

@@ -28,6 +28,16 @@ def frame_fingerprint(df: pd.DataFrame) -> str:
     return hashlib.sha256(row_hashes.tobytes()).hexdigest()
 
 
+def rowset_fingerprint(df: pd.DataFrame) -> str:
+    """Fingerprint row content independent of row ordering and DataFrame index."""
+    row_hashes = pd.util.hash_pandas_object(df, index=False, categorize=True).values.copy()
+    row_hashes.sort()
+    digest = hashlib.sha256()
+    digest.update("\0".join(map(str, df.columns)).encode("utf-8"))
+    digest.update(row_hashes.tobytes())
+    return digest.hexdigest()
+
+
 def _balance(series: pd.Series) -> dict | None:
     if series.nunique(dropna=True) > 20:
         return None

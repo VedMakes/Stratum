@@ -5,7 +5,7 @@ from stratum.schemas import ALL_TOOLS
 
 def test_schemas_are_compressed():
     encoded = json.dumps(ALL_TOOLS)
-    assert len(ALL_TOOLS) == 32
+    assert len(ALL_TOOLS) == 33
     assert len(encoded) / 4 < 8500
 
 
@@ -16,6 +16,12 @@ def test_split_and_train_schemas_expose_saved_split_workflow():
     assert {"group_col", "split_col", "gap_rows", "seed"} <= set(split_properties)
     assert "split_id" in train_properties
     assert {"metric", "metric_direction"} <= set(train_properties)
+
+
+def test_final_validation_requires_candidate_freeze_and_declares_its_purpose():
+    schemas = {tool["name"]: tool for tool in ALL_TOOLS}
+    assert "purpose" in schemas["stratum_validate"]["inputSchema"]["properties"]
+    assert schemas["stratum_freeze_candidate"]["inputSchema"]["required"] == ["model_id"]
 
 
 def test_stability_schema_exposes_reproducible_repeats():

@@ -29,6 +29,7 @@ from .tools.tool_drift_current import run_drift_current
 from .tools.tool_engineer import run_engineer
 from .tools.tool_explain import run_explain
 from .tools.tool_export import run_export
+from .tools.tool_freeze_candidate import run_freeze_candidate
 from .tools.tool_join_check import run_join_check
 from .tools.tool_label_quality import run_label_quality
 from .tools.tool_leakage_deep import run_leakage_deep
@@ -70,6 +71,7 @@ HANDLERS = {
     "stratum_engineer": run_engineer,
     "stratum_train": run_train,
     "stratum_validate": run_validate,
+    "stratum_freeze_candidate": run_freeze_candidate,
     "stratum_segments": run_segments,
     "stratum_group_evaluation": run_group_evaluation,
     "stratum_stability": run_stability,

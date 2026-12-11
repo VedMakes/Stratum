@@ -8,9 +8,14 @@ from stratum.session import (
     _connect, create_session, finalize_assessment, get_artifacts, get_resolved_flags, get_run, get_session,
     resolve_flag, save_artifact, save_flag, save_run,
 )
-from stratum.assurance import AssuranceAssessment, EvidenceRef, ExperimentSpec, Finding, ProviderExecution
+from stratum.assurance import (
+    AssuranceAssessment, CandidateFreeze, EvaluationUse, EvidenceRef, ExperimentSpec,
+    Finding, ProviderExecution,
+)
 from stratum.session import (
-    get_assurance_records, get_experiment_specs, get_provider_health, save_assessment, save_evidence_ref,
+    finalize_evaluation_use, get_assurance_records, get_candidate_freeze,
+    get_evaluation_uses, get_experiment_specs, get_provider_health, save_assessment,
+    save_candidate_freeze, save_evaluation_use, save_evidence_ref,
     save_experiment_spec, save_finding, save_provider_execution,
     save_provider_health,
 )
@@ -213,3 +218,34 @@ def test_assessment_only_authorizes_training_after_successful_finalization():
     assert get_assurance_records(sid)["assessments"][0]["status"] == "ready_for_training"
     with pytest.raises(ValueError, match="Only a running"):
         finalize_assessment(sid, assessment.assessment_id, "ready_for_training")
+
+
+def test_evaluation_ledger_records_reuse_and_requires_candidate_freeze_for_final():
+    sid = create_session("/tmp/data.csv", "target")
+    save_run(sid, "ledger_model", Result(), {"accuracy": .75})
+    freeze = CandidateFreeze(
+        freeze_id="freeze_ledger", sid=sid, model_id="ledger_model",
+        candidate_fingerprint="candidate_sha", artifact_sha256="artifact_sha",
+        dataset_fingerprint="training_sha", target_column="target", feature_names=["feature"],
+        metric="accuracy", metric_direction="maximize", frozen_at="2026-01-01T00:00:00Z",
+    )
+    save_candidate_freeze(freeze)
+    assert get_candidate_freeze("ledger_model") == freeze.__dict__
+
+    validation = EvaluationUse(
+        use_id="use_validation", sid=sid, model_id="ledger_model",
+        dataset_fingerprint="holdout_sha", evaluation_fingerprint="holdout_rows",
+        target_column="target", purpose="validation", status="started",
+        created_at="2026-01-01T00:00:01Z",
+    )
+    assert save_evaluation_use(validation) == 0
+    finalize_evaluation_use(sid, validation.use_id, "completed")
+    final = EvaluationUse(
+        use_id="use_final", sid=sid, model_id="ledger_model",
+        dataset_fingerprint="holdout_sha", evaluation_fingerprint="holdout_rows",
+        target_column="target", purpose="final", status="started",
+        created_at="2026-01-01T00:00:02Z", candidate_fingerprint="candidate_sha",
+    )
+    with pytest.raises(ValueError, match="already used"):
+        save_evaluation_use(final)
+    assert get_evaluation_uses(sid)[0]["status"] == "completed"
