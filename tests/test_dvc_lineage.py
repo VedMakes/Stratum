@@ -152,11 +152,7 @@ def test_dvc_local_status_uses_json_without_remote_or_mutating_commands(tmp_path
             )
         return SimpleNamespace(
             returncode=0,
-            stdout=json.dumps({
-                "not_in_cache": [], "not_in_remote": [], "committed": {},
-                "uncommitted": {}, "untracked": [], "unchanged": [],
-                "git": {"staged": {}, "unstaged": [], "untracked": [], "is_empty": True, "is_dirty": False},
-            }),
+            stdout=json.dumps({"unchanged": ["data/customer file.csv"]}),
             stderr="",
         )
 
@@ -173,10 +169,24 @@ def test_dvc_local_status_uses_json_without_remote_or_mutating_commands(tmp_path
     assert commands == [
         ["/fake/dvc", "--version"],
         ["/fake/dvc", "status", "--json", "--no-updates"],
-        ["/fake/dvc", "data", "status", "--json"],
+        ["/fake/dvc", "data", "status", "--json", "--unchanged"],
     ]
     assert all(not any(flag in command for flag in ("--remote", "--cloud")) for command in commands)
     assert not any(command[1] in {"pull", "push", "repro", "checkout", "init"} for command in commands if len(command) > 1)
+
+
+@pytest.mark.parametrize(("payload", "expected"), [
+    ({}, "no_changes_reported"),
+    ({"unchanged": ["data.csv"]}, "no_changes_reported"),
+    ({"uncommitted": {"modified": ["data.csv"]}}, "changes_detected"),
+    ({"committed": {"renamed": [{"old": "old.csv", "new": "new.csv"}]}}, "changes_detected"),
+    ({"untracked": ["new.csv"]}, "changes_detected"),
+    ({"git": {"is_dirty": False}}, "unrecognized"),
+    ({"uncommitted": {"unexpected": ["data.csv"]}}, "unrecognized"),
+    ({"unchanged": "data.csv"}, "unrecognized"),
+])
+def test_dvc_data_status_interprets_compacted_json(payload, expected):
+    assert dvc_lineage._data_interpretation(payload) == expected
 
 
 def test_dvc_status_timeout_is_unavailable_not_clean(tmp_path, monkeypatch):

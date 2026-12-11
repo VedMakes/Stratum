@@ -194,16 +194,40 @@ def _pipeline_interpretation(payload) -> str:
 
 
 def _data_interpretation(payload) -> str:
-    required = {"not_in_cache", "committed", "uncommitted", "untracked", "unchanged", "git"}
-    if not isinstance(payload, dict) or not required <= set(payload):
+    if not isinstance(payload, dict):
         return "unrecognized"
-    changed = any(payload.get(key) for key in (
-        "not_in_cache", "not_in_remote", "committed", "uncommitted", "untracked",
-    ))
-    git = payload.get("git")
-    if not isinstance(git, dict) or not {"staged", "unstaged", "untracked"} <= set(git):
+
+    list_fields = {"not_in_cache", "not_in_remote", "untracked", "unchanged"}
+    diff_fields = {"committed", "uncommitted"}
+    diff_states = {"modified", "added", "deleted", "renamed", "unchanged", "unknown", "not_in_cache"}
+    if not set(payload) <= list_fields | diff_fields:
         return "unrecognized"
-    changed = changed or any(git.get(key) for key in ("staged", "unstaged", "untracked"))
+
+    changed = False
+    for key, value in payload.items():
+        if key in list_fields:
+            if not isinstance(value, list) or any(not isinstance(path, str) for path in value):
+                return "unrecognized"
+            changed = changed or (key != "unchanged" and bool(value))
+            continue
+
+        if not isinstance(value, dict) or not set(value) <= diff_states:
+            return "unrecognized"
+        for state, entries in value.items():
+            if not isinstance(entries, list):
+                return "unrecognized"
+            if state == "renamed":
+                if any(
+                    not isinstance(entry, dict)
+                    or set(entry) != {"old", "new"}
+                    or not all(isinstance(entry[path], str) for path in ("old", "new"))
+                    for entry in entries
+                ):
+                    return "unrecognized"
+            elif any(not isinstance(path, str) for path in entries):
+                return "unrecognized"
+            changed = changed or (state != "unchanged" and bool(entries))
+
     return "changes_detected" if changed else "no_changes_reported"
 
 
@@ -278,7 +302,7 @@ class DvcDatasetLineageProvider:
                 "pipeline",
             )
             dvc["data_status"] = _dvc_command_status(
-                [executable, "data", "status", "--json"], root,
+                [executable, "data", "status", "--json", "--unchanged"], root,
                 "data",
             )
             statuses = {dvc["pipeline_status"]["status"], dvc["data_status"]["status"]}
