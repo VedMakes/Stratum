@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from stratum.mcp_server import dispatch_tool
 from stratum.session import get_assurance_records, get_experiment_specs, get_run
@@ -397,3 +398,24 @@ def test_new_spec_version_invalidates_only_prior_version(tmp_path):
     assert statuses[assessed["assessment_id"]] == "stale"
     assert statuses[planned["assessment_id"]] == "planned"
     assert records["invalidations"][-1]["trigger"] == "experiment_spec_updated"
+
+
+@pytest.mark.parametrize("partition", ["train", "test"])
+def test_modified_saved_split_stales_assessment_for_that_split(tmp_path, partition):
+    source, sid, split, _, assessed, _ = _ready_assessment(tmp_path)
+    split_path = Path(split[f"{partition}_path"])
+    split_path.write_bytes(split_path.read_bytes() + b"\n")
+
+    result = asyncio.run(dispatch_tool("stratum_assurance_assess", {
+        "file": str(source), "sid": sid, "split_id": split["split_id"],
+    }))
+
+    records = get_assurance_records(sid)
+    stale = next(
+        item for item in records["assessments"]
+        if item["assessment_id"] == assessed["assessment_id"]
+    )
+    assert "changed after creation" in result["error"]
+    assert assessed["assessment_id"] in result["invalidated_assessments"]
+    assert stale["status"] == "stale"
+    assert records["invalidations"][-1]["trigger"] == "split_artifact_changed"

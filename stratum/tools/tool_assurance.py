@@ -45,6 +45,24 @@ def _health(provider: str, package: str, capabilities: list[str], checked_at: st
     return health
 
 
+def _saved_split_integrity_error(sid: str, split_id: str, source_sha256: str) -> str | None:
+    from .tool_train import _find_split_manifest
+
+    manifest = _find_split_manifest(sid, split_id)
+    if manifest is None:
+        return "The saved split manifest is unavailable."
+    if manifest.get("source_sha256") != source_sha256:
+        return "The saved split was created from a different source fingerprint."
+    try:
+        if file_sha256(manifest["train_path"]) != manifest.get("train_sha256"):
+            return "The saved training partition changed after creation."
+        if file_sha256(manifest["test_path"]) != manifest.get("test_sha256"):
+            return "The saved test partition changed after creation."
+    except (KeyError, OSError):
+        return "One or more saved split files are unavailable."
+    return None
+
+
 def _save_check_evidence(
     sid: str, assessment_id: str, experiment_id: str, spec_version: int,
     split_id: str, kind: str, result: dict,
@@ -194,6 +212,17 @@ def run_assurance_assess(
         }
     if target not in df.columns:
         return {"error": f"Target column '{target}' is absent from the dataset."}
+
+    split_integrity_error = _saved_split_integrity_error(sid, split_id, actual_fingerprint)
+    if split_integrity_error:
+        invalidated = invalidate_assessments(
+            sid, trigger="split_artifact_changed", reason=split_integrity_error,
+            experiment_id=experiment_id, split_id=split_id,
+        )
+        return {
+            "error": split_integrity_error,
+            "invalidated_assessments": [item["assessment_id"] for item in invalidated],
+        }
 
     label_result = run_label_quality(str(source), target)
     if "error" in label_result:

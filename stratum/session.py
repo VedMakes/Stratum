@@ -209,7 +209,7 @@ def _record_rows(table: str, sid: str, db_path: str | Path | None = None) -> lis
 def _invalidate_assessment_rows(
     conn: sqlite3.Connection, sid: str, *, trigger: str, reason: str,
     experiment_id: str | None = None, older_than_spec_version: int | None = None,
-    changed_data_fingerprint: str | None = None,
+    changed_data_fingerprint: str | None = None, split_id: str | None = None,
 ) -> list[dict]:
     rows = conn.execute(
         "SELECT assessment_id, experiment_id, spec_version, payload FROM assurance_assessments "
@@ -221,6 +221,8 @@ def _invalidate_assessment_rows(
         if payload["status"] == "stale":
             continue
         if experiment_id and row["experiment_id"] != experiment_id:
+            continue
+        if split_id and payload.get("split_id") != split_id:
             continue
         if older_than_spec_version is not None and row["spec_version"] >= older_than_spec_version:
             continue
@@ -257,13 +259,14 @@ def _invalidate_assessment_rows(
 def invalidate_assessments(
     sid: str, *, trigger: str, reason: str, experiment_id: str | None = None,
     changed_data_fingerprint: str | None = None,
+    split_id: str | None = None,
     db_path: str | Path | None = None,
 ) -> list[dict]:
     """Supersede evidence after a detected change without deleting its history."""
     with _connect(db_path) as conn:
         return _invalidate_assessment_rows(
             conn, sid, trigger=trigger, reason=reason, experiment_id=experiment_id,
-            changed_data_fingerprint=changed_data_fingerprint,
+            changed_data_fingerprint=changed_data_fingerprint, split_id=split_id,
         )
 
 

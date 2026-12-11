@@ -301,9 +301,9 @@ SQLite; on POSIX systems, the database file is restricted to the current OS user
    still reports its own result. `stratum_status` and `stratum_report` include
    assessments, findings, evidence references, provider execution state, and
    append-only invalidation records. A new spec version, changed
-   assurance-relevant session decision, or changed source fingerprint makes
-   prior assessments stale; historical findings and provider records are
-   retained but cannot authorize training.
+   assurance-relevant session decision, changed source fingerprint, or
+   modified/missing saved split makes affected assessments stale; historical
+   findings and provider records are retained but cannot authorize training.
    A `ready_for_training` result authorizes only that
    dataset fingerprint and split; rejected or unlisted features are not used
    for the planned experiment. Findings remain visible and unresolved/high-risk
