@@ -40,6 +40,7 @@ def _matching_selection_uses(report: dict, run: dict) -> list[dict]:
         and use.get("purpose") == "selection"
         and use.get("status") == "completed"
         and use.get("dataset_fingerprint") == dataset_fingerprint
+        and use.get("target_column") == run.get("target")
         and use.get("split_id") == split_id
         and bool(use.get("evaluation_fingerprint"))
     ]

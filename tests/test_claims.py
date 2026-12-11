@@ -31,12 +31,12 @@ def _report():
             {
                 "use_id": "eval-a", "model_id": "model_a", "purpose": "selection",
                 "status": "completed", "dataset_fingerprint": "data-1", "split_id": "split-1",
-                "evaluation_fingerprint": "rows-1",
+                "evaluation_fingerprint": "rows-1", "target_column": "outcome",
             },
             {
                 "use_id": "eval-b", "model_id": "model_b", "purpose": "selection",
                 "status": "completed", "dataset_fingerprint": "data-1", "split_id": "split-1",
-                "evaluation_fingerprint": "rows-1",
+                "evaluation_fingerprint": "rows-1", "target_column": "outcome",
             },
         ],
         "diagnostics": {},
@@ -79,6 +79,16 @@ def test_missing_provenance_fields_cannot_support_a_claim():
     claims = {item["claim_type"]: item for item in build_claim_register(report)}
 
     assert claims["baseline_improvement"]["status"] == "not_assessed"
+
+
+def test_claims_require_evaluation_ledger_target_to_match_run_target():
+    report = _report()
+    report["evaluation_uses"][1]["target_column"] = "different_outcome"
+
+    claims = {item["claim_type"]: item for item in build_claim_register(report)}
+
+    assert claims["baseline_improvement"]["status"] == "not_assessed"
+    assert claims["model_comparison"]["status"] == "not_assessed"
 
 
 def test_non_improvement_is_unsupported_and_claim_ids_are_stable():
