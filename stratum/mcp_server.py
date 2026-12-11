@@ -10,6 +10,7 @@ import sys
 import threading
 from typing import Any
 
+from .integrations.mlflow_tracing import trace_operation
 from .schemas import ALL_TOOLS
 from .tools.tool_audit import run_audit
 from .tools.tool_assurance import run_assurance_assess, run_assurance_plan
@@ -89,7 +90,7 @@ MAX_CONCURRENT_SYNC_TOOLS = 1
 _SYNC_TOOL_CAPACITY = threading.BoundedSemaphore(MAX_CONCURRENT_SYNC_TOOLS)
 
 
-async def _run_sync_handler(handler, arguments: dict[str, Any]) -> Any:
+async def _run_sync_handler(name: str, handler, arguments: dict[str, Any]) -> Any:
     acquired = False
     while not acquired:
         acquired = _SYNC_TOOL_CAPACITY.acquire(blocking=False)
@@ -100,7 +101,10 @@ async def _run_sync_handler(handler, arguments: dict[str, Any]) -> Any:
 
     def execute() -> None:
         try:
-            response.put((True, handler(**arguments)))
+            with trace_operation(name, arguments) as trace:
+                result = handler(**arguments)
+                trace.capture_result(result)
+            response.put((True, trace.attach(result)))
         except BaseException as exc:
             response.put((False, exc))
 
@@ -132,9 +136,12 @@ async def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> d
         return {"error": f"Unknown tool: {name}"}
     try:
         if inspect.iscoroutinefunction(handler):
-            result = await handler(**(arguments or {}))
+            with trace_operation(name, arguments or {}) as trace:
+                result = await handler(**(arguments or {}))
+                trace.capture_result(result)
+            result = trace.attach(result)
         else:
-            result = await _run_sync_handler(handler, arguments or {})
+            result = await _run_sync_handler(name, handler, arguments or {})
             if inspect.isawaitable(result):
                 result = await result
         return result

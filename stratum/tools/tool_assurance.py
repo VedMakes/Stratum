@@ -69,10 +69,13 @@ def _health(
 
 
 def _check_mlflow_api() -> None:
+    import mlflow
     from mlflow.tracking import MlflowClient
 
     if not callable(MlflowClient):
         raise ImportError("MlflowClient is not callable")
+    if not callable(getattr(mlflow, "start_span", None)):
+        raise ImportError("MLflow tracing API is unavailable")
 
 
 def _check_pandera_api() -> None:

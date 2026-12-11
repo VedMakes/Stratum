@@ -70,6 +70,9 @@ def run_report(sid: str | None = None, file: str | None = None) -> dict:
         "blocking_decisions": status.get("blocking_decisions", []),
         "recent_journal": status.get("recent_journal", []),
         "journal": get_journal(status["sid"], limit=100),
+        "workflow_traces": list(reversed(get_journal(
+            status["sid"], event_type="workflow_trace", limit=100,
+        ))),
         "assumptions_and_caveats": get_journal(
             status["sid"], event_type="assumption_caveat", limit=100
         ),

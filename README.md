@@ -375,6 +375,20 @@ coordination, not a distributed database or high-availability deployment.
    hash. MLflow HTTP request duration and retries can be tuned with its standard
    `MLFLOW_HTTP_REQUEST_TIMEOUT` and `MLFLOW_HTTP_REQUEST_MAX_RETRIES` settings;
    configure them for the latency and availability of a remote backend.
+   Tracing is separate and **off by default**. After installing the `assurance`
+   extra, set `STRATUM_TRACING_ENABLED=1` to create MLflow spans for MCP and CLI
+   operations. Stratum records only tool names and allowlisted workflow IDs;
+   it does not attach rows, prompts, feature values, tool inputs/outputs, or
+   exception messages. Trace and span IDs are returned in `_stratum_trace` and
+   linked into the session report. `submitted` means the span context was
+   created; Stratum does not synchronously confirm remote persistence. Traces
+   use the same configured MLflow tracking destination as run tracking, or its
+   local SQLite store by default.
+   If `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is explicitly configured, install
+   the matching OpenTelemetry exporter and review that destination's data
+   policy. MLflow's standard `MLFLOW_TRACE_ENABLE_OTLP_DUAL_EXPORT=true` option
+   can be used when both MLflow and the configured OTLP destination should
+   receive traces. Stratum does not install or bundle Phoenix.
    For a final evaluation claim, freeze the selected artifact with
    `stratum_freeze_candidate`, then call `stratum_validate` with
    `purpose="final"` on a separate, previously unused labeled dataset. Stratum

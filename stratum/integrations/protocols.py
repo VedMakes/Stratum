@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Any, ContextManager, Protocol
 
 import pandas as pd
 
@@ -36,4 +36,16 @@ class DatasetLineageProvider(Protocol):
 
     def inspect(self, file: str) -> dict:
         """Return local repository references and explicit provider status."""
+
+
+class TraceProvider(Protocol):
+    """Create workflow spans with provider-owned correlation identifiers."""
+
+    name: str
+    capability: str
+
+    def start_span(
+        self, name: str, attributes: dict[str, str | int]
+    ) -> tuple[ContextManager[Any], str]:
+        """Return a span context manager and its destination experiment ID."""
 

@@ -83,6 +83,8 @@ def test_mcp_assurance_plan_binds_real_source_and_preserves_unknowns(tmp_path):
     for item in health:
         if item["status"] == "available":
             assert item["capabilities"]
+            if item["provider"] == "mlflow":
+                assert "tracing" in item["capabilities"]
         else:
             assert item["capabilities"] == []
     from stratum.assurance import ProviderHealth

@@ -5,6 +5,8 @@ import json
 import sys
 from pathlib import Path
 
+from .integrations.mlflow_tracing import trace_operation
+
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -174,7 +176,10 @@ def _execute(args: argparse.Namespace) -> dict:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        result = _execute(args)
+        with trace_operation(f"cli.{args.command}", vars(args)) as trace:
+            result = _execute(args)
+            trace.capture_result(result)
+        result = trace.attach(result)
     except Exception as exc:
         result = {"error": f"{type(exc).__name__}: {exc}"}
     if args.command == "report" and args.format == "html" and "error" not in result:

@@ -63,6 +63,7 @@ def render_report_html(report: dict) -> str:
             "decisions": report.get("decisions", []),
         })),
         _section("Diagnostic artifacts", _pre(report.get("diagnostics", {}))),
+        _section("Workflow trace references", _pre(report.get("workflow_traces", []))),
         _section("Run evaluation, explainability, and provenance", "".join(evidence)),
         _section("Evidence-scoped claim register", _pre(report.get("claim_register", []))),
         _section("Recommended next actions", _pre(report.get("recommended_next_actions", []))),
