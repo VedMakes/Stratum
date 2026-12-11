@@ -327,6 +327,10 @@ def test_source_change_marks_assessment_stale_and_preserves_history(tmp_path):
     assert records["invalidations"][-1]["previous_status"] == "ready_for_training"
     assert records["findings"]
     assert records["provider_executions"]
+    from stratum.tools.tool_status import run_status
+    handoff = run_status(sid=sid)["assurance"]
+    assert handoff["provider_executions"][-1]["parent_assessment_status"] == "stale"
+    assert handoff["provider_executions"][-1]["assessment_stale"] is True
 
 
 def test_decision_change_invalidates_ready_assessment(tmp_path):

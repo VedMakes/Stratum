@@ -128,6 +128,17 @@ def _run_change(previous: dict | None, current: dict) -> dict | None:
     }
 
 
+def _assurance_handoff(records: dict) -> dict:
+    assessments = records.get("assessments", [])
+    status_by_id = {item["assessment_id"]: item["status"] for item in assessments}
+    for collection in ("findings", "provider_executions", "evidence"):
+        for item in records.get(collection, []):
+            parent_status = status_by_id.get(item.get("assessment_id"))
+            item["parent_assessment_status"] = parent_status or "missing"
+            item["assessment_stale"] = parent_status == "stale"
+    return records
+
+
 def run_status(sid: str | None = None, file: str | None = None) -> dict:
     session = get_session(sid) if sid else None
     if session is None and file:
@@ -199,6 +210,7 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
             compact[metric] = value
         compact_runs.append(compact)
 
+    assurance = _assurance_handoff(get_assurance_records(sid))
     return json_safe({
         "sid": sid,
         "dataset": Path(session["dataset_path"]).name if session.get("dataset_path") else "",
@@ -219,5 +231,5 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
         "artifacts": artifacts,
         "evaluation_uses": get_evaluation_uses(sid),
         "candidate_freezes": candidate_freezes,
-        "assurance": get_assurance_records(sid),
+        "assurance": assurance,
     })
