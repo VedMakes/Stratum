@@ -70,3 +70,33 @@ jobs:
         run: |
           dvc version
           python -m pytest -q tests/test_dvc_lineage.py
+
+  core-only:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12"]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install only the core MCP and test dependencies
+        run: python -m pip install -e ".[stratum,test]"
+
+      - name: Confirm optional assurance providers are absent
+        run: >-
+          python -c "import importlib.util;
+          assert importlib.util.find_spec('mlflow') is None;
+          assert importlib.util.find_spec('pandera') is None"
+
+      - name: Check core-only provider behavior
+        run: >-
+          python -m pytest -q tests/test_packaging.py tests/test_assurance_plan.py
+          tests/test_tracing.py -k "not mlflow_trace_is_stored_with_safe_attributes_and_report_link"
