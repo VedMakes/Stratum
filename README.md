@@ -69,6 +69,23 @@ python -m pip install -e ".[stratum,assurance]"   # MCP plus MLflow and Pandera
 python -m pip install 'dvc>=3.9,<4'               # optional DVC lineage CLI
 ```
 
+### Integration Status
+
+| Integration | Install / status | What Stratum uses it for | Package license metadata |
+| --- | --- | --- | --- |
+| MLflow | `assurance` extra; constrained to `>=3.18,<4`; CI installs it | Run/artifact tracking and opt-in workflow traces. Local traces use MLflow's local SQLite store by default. | Apache-2.0 ([PyPI](https://pypi.org/project/mlflow/3.18.1/)) |
+| Pandera | `assurance` extra; constrained to `>=0.36,<0.37`; CI installs it | Optional structural data-contract checks; unsupported or missing provider states remain explicit. | MIT ([PyPI](https://pypi.org/project/pandera/0.36.0/)) |
+| DVC | Install the CLI separately; a dedicated CI job is configured to exercise the real CLI path | Read-only local repository and pipeline-lineage inspection. No pull, remote access, or pipeline execution. | Apache-2.0 ([PyPI](https://pypi.org/project/dvc/)) |
+| OpenTelemetry OTLP destination | No Stratum exporter extra; user configures and installs the matching exporter | Optional external trace export when explicitly configured. Phoenix server components are not bundled. | Review the exact exporter/backend package before installation or redistribution. |
+| Evidently, Great Expectations, Fairlearn, Giskard | Not integrated or included in extras | No Stratum capability is claimed for these providers. Use their own supported workflows until an integration is justified and tested. | Not reviewed as Stratum dependencies because they are not included. |
+
+The table records integration scope, not a legal clearance or a complete
+transitive dependency license audit. CI currently targets Python 3.12; the
+assurance job is configured to test the resolver's MLflow and Pandera APIs,
+while the separate DVC job checks the actual optional CLI. The local development
+environment may still report DVC runtime as `not_assessed` until that job or
+another installed-CLI run succeeds.
+
 The built-in `auto` model selection only uses models available in the current
 environment. An explicitly selected optional model reports which extra to
 install when its dependency is missing.

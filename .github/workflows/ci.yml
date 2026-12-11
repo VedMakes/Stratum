@@ -26,7 +26,7 @@ jobs:
           cache: pip
 
       - name: Install project and test dependencies
-        run: python -m pip install -e ".[stratum,test]"
+        run: python -m pip install -e ".[stratum,assurance,test]"
 
       - name: Check dependency consistency
         run: python -m pip check
@@ -46,3 +46,27 @@ jobs:
 
       - name: Run tests
         run: python -m pytest
+
+  dvc-integration:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12"]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install Stratum test dependencies and optional DVC CLI
+        run: python -m pip install -e ".[stratum,test]" "dvc>=3.9,<4"
+
+      - name: Confirm DVC CLI and run real integration tests
+        run: |
+          dvc version
+          python -m pytest -q tests/test_dvc_lineage.py
