@@ -404,6 +404,69 @@ def test_new_spec_version_invalidates_only_prior_version(tmp_path):
     assert records["invalidations"][-1]["trigger"] == "experiment_spec_updated"
 
 
+def test_policy_version_change_stales_prior_assessment_and_reassessments_use_new_version(
+    tmp_path, monkeypatch,
+):
+    source, sid, split, _, assessed, _ = _ready_assessment(tmp_path)
+    import stratum.tools.tool_assurance as assurance_tool
+
+    monkeypatch.setattr(assurance_tool, "ASSURANCE_POLICY_VERSION", "1.1.0")
+    result = asyncio.run(dispatch_tool("stratum_assurance_assess", {
+        "file": str(source), "sid": sid, "split_id": split["split_id"],
+    }))
+
+    records = get_assurance_records(sid)
+    old = next(item for item in records["assessments"]
+               if item["assessment_id"] == assessed["assessment_id"])
+    new = next(item for item in records["assessments"]
+               if item["assessment_id"] == result["assessment_id"])
+    assert old["status"] == "stale"
+    assert new["status"] == "ready_for_training"
+    assert new["policy_version"] == "1.1.0"
+    assert assessed["assessment_id"] in result["invalidated_assessments"]
+    assert any(
+        item["assessment_id"] == assessed["assessment_id"]
+        and item["trigger"] == "assurance_policy_updated"
+        and item["scope"]["policy_version"] == "1.0.0"
+        for item in records["invalidations"]
+    )
+
+
+def test_training_refuses_assessment_from_older_policy_version(tmp_path, monkeypatch):
+    source, sid, split, _, assessed, _ = _ready_assessment(tmp_path)
+    import stratum.tools.tool_train as train_tool
+
+    monkeypatch.setattr(train_tool, "ASSURANCE_POLICY_VERSION", "1.1.0")
+    result = asyncio.run(dispatch_tool("stratum_train", {
+        "file": str(source), "target": "target", "sid": sid,
+        "split_id": split["split_id"],
+    }))
+
+    records = get_assurance_records(sid)
+    old = next(item for item in records["assessments"]
+               if item["assessment_id"] == assessed["assessment_id"])
+    assert "ready_for_training" in result["error"]
+    assert result["assessment_status"] == "stale"
+    assert assessed["assessment_id"] in result["invalidated_assessments"]
+    assert old["status"] == "stale"
+
+
+def test_status_refreshes_old_policy_assessments(tmp_path, monkeypatch):
+    _, sid, _, _, assessed, _ = _ready_assessment(tmp_path)
+    import stratum.tools.tool_status as status_tool
+
+    monkeypatch.setattr(status_tool, "ASSURANCE_POLICY_VERSION", "1.1.0")
+    status = status_tool.run_status(sid=sid)
+
+    stale = next(
+        item for item in status["assurance"]["assessments"]
+        if item["assessment_id"] == assessed["assessment_id"]
+    )
+    assert stale["status"] == "stale"
+    assert status["assurance_policy_version"] == "1.1.0"
+    assert status["assurance"]["invalidations"][-1]["trigger"] == "assurance_policy_updated"
+
+
 @pytest.mark.parametrize("partition", ["train", "test"])
 def test_modified_saved_split_stales_assessment_for_that_split(tmp_path, partition):
     source, sid, split, _, assessed, _ = _ready_assessment(tmp_path)

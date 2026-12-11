@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ..assurance import ASSURANCE_POLICY_VERSION
 from ..common import json_safe
 from ..session import (
     get_artifacts,
@@ -15,6 +16,7 @@ from ..session import (
     get_session_by_file,
     get_session_runs,
     get_workflow_blockers,
+    invalidate_assessments,
 )
 
 
@@ -147,6 +149,11 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
         return {"error": "Session not found. Provide sid or a file that has an existing session."}
 
     sid = session["sid"]
+    invalidate_assessments(
+        sid, trigger="assurance_policy_updated",
+        reason=f"Assurance policy version changed to {ASSURANCE_POLICY_VERSION}.",
+        policy_version=ASSURANCE_POLICY_VERSION,
+    )
     runs = get_session_runs(sid)
     artifacts = get_artifacts(sid)
     best = _best_run(runs)
@@ -231,5 +238,6 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
         "artifacts": artifacts,
         "evaluation_uses": get_evaluation_uses(sid),
         "candidate_freezes": candidate_freezes,
+        "assurance_policy_version": ASSURANCE_POLICY_VERSION,
         "assurance": assurance,
     })

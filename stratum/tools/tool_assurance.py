@@ -9,7 +9,8 @@ from pathlib import Path
 import uuid
 
 from ..assurance import (
-    AssuranceAssessment, EvidenceRef, ExperimentSpec, Finding, ProviderExecution,
+    ASSURANCE_POLICY_VERSION, AssuranceAssessment, EvidenceRef, ExperimentSpec,
+    Finding, ProviderExecution,
 )
 from ..data.contracts import build_data_contract, compare_to_contract
 from ..data.splitter import file_sha256
@@ -120,6 +121,12 @@ def run_assurance_plan(file: str, sid: str, spec: dict) -> dict:
     except (TypeError, ValueError) as exc:
         return {"error": f"Invalid experiment specification: {exc}"}
 
+    policy_invalidations = invalidate_assessments(
+        sid, trigger="assurance_policy_updated",
+        reason=f"Assurance policy version changed to {ASSURANCE_POLICY_VERSION}.",
+        policy_version=ASSURANCE_POLICY_VERSION,
+    )
+
     from datetime import datetime, timezone
     checked_at = datetime.now(timezone.utc).isoformat()
     assessment_id = f"assess_{uuid.uuid4().hex[:12]}"
@@ -128,7 +135,7 @@ def run_assurance_plan(file: str, sid: str, spec: dict) -> dict:
         assessment_id=assessment_id, experiment_id=experiment.experiment_id,
         spec_version=experiment.version, sid=sid, mode="assurance",
         status="blocked" if unknown else "planned",
-        data_fingerprint=experiment.dataset_fingerprint, policy_version="1.0.0",
+        data_fingerprint=experiment.dataset_fingerprint, policy_version=ASSURANCE_POLICY_VERSION,
         created_at=checked_at,
     )
     save_assessment(assessment)
@@ -136,7 +143,7 @@ def run_assurance_plan(file: str, sid: str, spec: dict) -> dict:
     for feature in unknown:
         finding = Finding(
             finding_id=f"finding_{uuid.uuid4().hex[:12]}",
-            rule_id="FEATURE_AVAILABILITY_UNKNOWN", rule_version="1.0.0",
+            rule_id="FEATURE_AVAILABILITY_UNKNOWN", rule_version=ASSURANCE_POLICY_VERSION,
             assessment_id=assessment_id, experiment_id=experiment.experiment_id,
             spec_version=experiment.version, stage="framing", status="blocked",
             severity="high", title=f"Availability of '{feature}' is unconfirmed",
@@ -164,6 +171,7 @@ def run_assurance_plan(file: str, sid: str, spec: dict) -> dict:
             for capability in ("data_contract", "leakage", "split_integrity", "evaluation", "provenance")
         ],
         "findings": findings,
+        "invalidated_assessments": [item["assessment_id"] for item in policy_invalidations],
         "note": "Planning is not an assessment result. Provider availability does not mean a provider check was executed.",
     }
 
@@ -210,6 +218,11 @@ def run_assurance_assess(
             "error": "Dataset changed after the assurance plan was created; create a new plan.",
             "invalidated_assessments": [item["assessment_id"] for item in invalidated],
         }
+    policy_invalidations = invalidate_assessments(
+        sid, trigger="assurance_policy_updated",
+        reason=f"Assurance policy version changed to {ASSURANCE_POLICY_VERSION}.",
+        policy_version=ASSURANCE_POLICY_VERSION,
+    )
     if target not in df.columns:
         return {"error": f"Target column '{target}' is absent from the dataset."}
 
@@ -221,7 +234,10 @@ def run_assurance_assess(
         )
         return {
             "error": split_integrity_error,
-            "invalidated_assessments": [item["assessment_id"] for item in invalidated],
+            "invalidated_assessments": list(dict.fromkeys(
+                [item["assessment_id"] for item in policy_invalidations]
+                + [item["assessment_id"] for item in invalidated]
+            )),
         }
 
     label_result = run_label_quality(str(source), target)
@@ -234,7 +250,8 @@ def run_assurance_assess(
         assessment = AssuranceAssessment(
             assessment_id=assessment_id, experiment_id=experiment_id,
             spec_version=spec["version"], sid=sid, mode="assurance", status="failed",
-            data_fingerprint=actual_fingerprint, policy_version="1.0.0", created_at=created_at,
+            data_fingerprint=actual_fingerprint,
+            policy_version=ASSURANCE_POLICY_VERSION, created_at=created_at,
             split_id=split_id,
         )
         save_assessment(assessment)
@@ -246,7 +263,8 @@ def run_assurance_assess(
         item = missing_labels[0]
         finding = Finding(
             finding_id=f"finding_{uuid.uuid4().hex[:12]}", rule_id="DATASET_NULL_LABELS",
-            rule_version="1.0.0", assessment_id=assessment_id, experiment_id=experiment_id,
+            rule_version=ASSURANCE_POLICY_VERSION,
+            assessment_id=assessment_id, experiment_id=experiment_id,
             spec_version=spec["version"], stage="label_quality", status="blocked", severity="high",
             title="Target contains missing labels", observation=item.get("reasoning", "Some target labels are missing."),
             why_it_matters="Supervised training and evaluation require known outcomes for the rows being assessed.",
@@ -262,6 +280,7 @@ def run_assurance_assess(
             "split_id": split_id, "checks": {"label_quality": label_result},
             "checks_not_run": ["provenance", "data_contract", "leakage", "split_contamination", "domain_decisions"],
             "findings": [finding.__dict__], "evidence": [evidence.__dict__],
+            "invalidated_assessments": [item["assessment_id"] for item in policy_invalidations],
         }
 
     train, test, manifest, error = _load_saved_split(str(source), target, sid, split_id)
@@ -417,7 +436,7 @@ def run_assurance_assess(
         assessment_id=assessment_id, experiment_id=experiment_id,
         spec_version=spec["version"], sid=sid, mode="assurance",
         status="running",
-        data_fingerprint=actual_fingerprint, policy_version="1.0.0",
+        data_fingerprint=actual_fingerprint, policy_version=ASSURANCE_POLICY_VERSION,
         created_at=created_at, split_id=split_id,
     )
 
@@ -458,7 +477,7 @@ def run_assurance_assess(
         status = "blocked" if level in {"critical", "high", "blocker"} else "warning"
         finding = Finding(
             finding_id=f"finding_{uuid.uuid4().hex[:12]}",
-            rule_id=item["type"].upper(), rule_version="1.0.0",
+            rule_id=item["type"].upper(), rule_version=ASSURANCE_POLICY_VERSION,
             assessment_id=assessment_id, experiment_id=experiment_id,
             spec_version=spec["version"], stage=item["check"], status=status,
             severity=level if level in {"critical", "high", "medium", "low", "info"} else "high",
@@ -474,7 +493,8 @@ def run_assurance_assess(
     if pandera_result["finding_status"] == "not_assessed":
         finding = Finding(
             finding_id=f"finding_{uuid.uuid4().hex[:12]}",
-            rule_id="PANDERA_DATA_CONTRACT_NOT_ASSESSED", rule_version="1.0.0",
+            rule_id="PANDERA_DATA_CONTRACT_NOT_ASSESSED",
+            rule_version=ASSURANCE_POLICY_VERSION,
             assessment_id=assessment_id, experiment_id=experiment_id,
             spec_version=spec["version"], stage="data_contract", status="not_assessed",
             severity="info", title="Pandera structural validation was not assessed",
@@ -490,7 +510,7 @@ def run_assurance_assess(
     elif pandera_result["finding_status"] == "pass":
         finding = Finding(
             finding_id=f"finding_{uuid.uuid4().hex[:12]}",
-            rule_id="PANDERA_DATA_CONTRACT_VALID", rule_version="1.0.0",
+            rule_id="PANDERA_DATA_CONTRACT_VALID", rule_version=ASSURANCE_POLICY_VERSION,
             assessment_id=assessment_id, experiment_id=experiment_id,
             spec_version=spec["version"], stage="data_contract", status="pass",
             severity="info", title="Pandera structural contract matched",
@@ -512,6 +532,7 @@ def run_assurance_assess(
         "checks": checks, "findings": findings,
         "evidence": evidence_records,
         "provider_executions": [provider_execution.__dict__],
+        "invalidated_assessments": [item["assessment_id"] for item in policy_invalidations],
         "excluded_features": rejected,
         "training_features": [name for name in confirmed if name in train.columns],
         "note": "This is a pre-training assessment; model evaluation is produced by stratum_train after authorization.",

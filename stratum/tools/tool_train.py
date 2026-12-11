@@ -37,7 +37,7 @@ from ..session import (
     save_run,
 )
 from ..provenance import artifact_record, build_run_provenance
-from ..assurance import EvaluationUse
+from ..assurance import ASSURANCE_POLICY_VERSION, EvaluationUse
 
 
 def _error_summary(result, X_test: pd.DataFrame, y_test: pd.Series, task: str) -> str:
@@ -200,6 +200,13 @@ def run_train(
             reason="The source file no longer matches the fingerprint bound to an experiment specification.",
             changed_data_fingerprint=current_fingerprint,
         )
+    if experiment_specs:
+        policy_invalidations = invalidate_assessments(
+            sid, trigger="assurance_policy_updated",
+            reason=f"Assurance policy version changed to {ASSURANCE_POLICY_VERSION}.",
+            policy_version=ASSURANCE_POLICY_VERSION,
+        )
+        invalidated_assessments.extend(policy_invalidations)
     blockers = get_workflow_blockers(sid)
     if blockers:
         return {
@@ -247,6 +254,7 @@ def run_train(
                 "assessment_status": current_assessment["status"] if current_assessment else "not_assessed",
                 "required_split_id": current_assessment.get("split_id") if current_assessment else None,
                 "recommended_action": "complete_assurance_assessment",
+                "invalidated_assessments": [item["assessment_id"] for item in invalidated_assessments],
             }
         active_spec = latest_spec
         active_assessment = current_assessment

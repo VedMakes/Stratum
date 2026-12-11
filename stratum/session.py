@@ -210,6 +210,7 @@ def _invalidate_assessment_rows(
     conn: sqlite3.Connection, sid: str, *, trigger: str, reason: str,
     experiment_id: str | None = None, older_than_spec_version: int | None = None,
     changed_data_fingerprint: str | None = None, split_id: str | None = None,
+    policy_version: str | None = None,
 ) -> list[dict]:
     rows = conn.execute(
         "SELECT assessment_id, experiment_id, spec_version, payload FROM assurance_assessments "
@@ -223,6 +224,8 @@ def _invalidate_assessment_rows(
         if experiment_id and row["experiment_id"] != experiment_id:
             continue
         if split_id and payload.get("split_id") != split_id:
+            continue
+        if policy_version and payload.get("policy_version") == policy_version:
             continue
         if older_than_spec_version is not None and row["spec_version"] >= older_than_spec_version:
             continue
@@ -242,6 +245,7 @@ def _invalidate_assessment_rows(
             scope={
                 "data_fingerprint": payload.get("data_fingerprint"),
                 "split_id": payload.get("split_id"),
+                "policy_version": payload.get("policy_version"),
             }, created_at=_now(),
         )
         invalidation_payload = _record_payload(invalidation, AssuranceInvalidation)
@@ -260,6 +264,7 @@ def invalidate_assessments(
     sid: str, *, trigger: str, reason: str, experiment_id: str | None = None,
     changed_data_fingerprint: str | None = None,
     split_id: str | None = None,
+    policy_version: str | None = None,
     db_path: str | Path | None = None,
 ) -> list[dict]:
     """Supersede evidence after a detected change without deleting its history."""
@@ -267,6 +272,7 @@ def invalidate_assessments(
         return _invalidate_assessment_rows(
             conn, sid, trigger=trigger, reason=reason, experiment_id=experiment_id,
             changed_data_fingerprint=changed_data_fingerprint, split_id=split_id,
+            policy_version=policy_version,
         )
 
 

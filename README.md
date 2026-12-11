@@ -302,7 +302,8 @@ SQLite; on POSIX systems, the database file is restricted to the current OS user
    assessments, findings, evidence references, provider execution state, and
    append-only invalidation records. A new spec version, changed
    assurance-relevant session decision, changed source fingerprint, or
-   modified/missing saved split makes affected assessments stale; historical
+   modified/missing saved split or changed assurance policy version makes
+   affected assessments stale; historical
    findings and provider records are retained but cannot authorize training.
    Status and report responses annotate each finding/provider/evidence record
    with its parent assessment state so historical `executed` provider work is
