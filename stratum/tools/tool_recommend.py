@@ -74,30 +74,45 @@ def run_recommend(sid: str | None = None, file: str | None = None) -> dict:
             "source": "run", "id": model_id, "field": "metrics", "value": best["metrics"],
         }]
         warnings = best.get("evaluation_warnings") or []
-        small_holdout = any("only" in warning.casefold() and "rows" in warning.casefold() for warning in warnings)
+        support_warnings = [
+            warning for warning in warnings
+            if any(term in warning.casefold() for term in ("class", "support", "target is constant"))
+        ]
         validations = _model_artifacts(status, "validation", model_id)
         independent_validations = [
             item for item in validations
             if (item.get("metadata") or {}).get("source_sha256")
             and (item.get("metadata") or {}).get("source_sha256") != best.get("dataset_sha256")
         ]
-        adequate_validation = [
-            item for item in independent_validations
-            if (item.get("metadata") or {}).get("rows_evaluated", 0) >= 30
+        validation_limitations = [
+            warning
+            for artifact in independent_validations
+            for warning in (artifact.get("metadata") or {}).get("warnings", [])
+            if any(term in warning.casefold() for term in ("class", "support", "target is constant"))
         ]
-        if not adequate_validation:
-            rationale = (
-                "The saved evaluation warns that its holdout is small. An independent labeled sample is the strongest next check."
-                if small_holdout else
-                "No independent labeled validation artifact with at least 30 rows is saved for the current best model."
-            )
+        if not independent_validations or validation_limitations:
+            if validation_limitations:
+                rationale = (
+                    "Independent validation exists, but its recorded diagnostics identify support or target limitations: "
+                    + "; ".join(dict.fromkeys(validation_limitations))
+                )
+            elif support_warnings:
+                rationale = (
+                    "The saved evaluation reports support or target caveats. A separate labeled sample that represents "
+                    "the intended use would provide additional evidence; adequacy depends on the task and decision context."
+                )
+            else:
+                rationale = (
+                    "No independent labeled validation artifact is saved for the current best model. "
+                    "Choose data representative of the intended use; row count alone cannot establish adequacy."
+                )
             recommendations.append(_recommendation(
                 "independent_validation",
                 "Validate on a representative, independently labeled dataset",
                 "stratum_validate",
                 rationale,
-                "Requires access to labeled data that represents the intended use; it costs time but is more informative than reusing the training holdout.",
-                "A representative sample with adequate support and acceptable metrics would reduce the need for immediate model changes; a weak result or distribution mismatch would redirect investigation.",
+                "Requires access to labeled data that represents the intended use. Interpret metric precision and class support in context; a row threshold cannot establish representativeness or adequacy.",
+                "Observed support, metric uncertainty, population coverage, and the decision's error costs determine whether more data or a different evaluation design is needed.",
                 run_evidence + ([{
                     "source": "run", "id": model_id,
                     "field": "evaluation_warnings", "value": warnings,
@@ -118,22 +133,21 @@ def run_recommend(sid: str | None = None, file: str | None = None) -> dict:
                  {"source": "run", "id": model_id, "field": "split_strategy", "value": strategy}],
             ))
 
-        if adequate_validation and not _model_artifacts(status, "segment_analysis", model_id):
-            validation = adequate_validation[-1]
+        if independent_validations and not _model_artifacts(status, "segment_analysis", model_id):
+            validation = independent_validations[-1]
             validation_meta = validation.get("metadata") or {}
-            if validation_meta.get("rows_evaluated", 0) >= 30:
-                recommendations.append(_recommendation(
-                    "inspect_validation_errors",
-                    "Find supported slices with elevated validation error",
-                    "stratum_segments",
-                    "A labeled validation artifact is available, but no error-segment analysis is saved for this model.",
-                    "Segment findings are descriptive and may be noisy across many candidate slices; inspect support and confirm slices before changing features.",
-                    "A supported, actionable error pattern may justify a user-approved feature or data-collection experiment; no stable pattern favors gathering more evidence before changing the model.",
-                    [{"source": "artifact", "id": validation["artifact_id"], "kind": "validation",
-                      "rows_evaluated": validation_meta["rows_evaluated"]},
-                     {"source": "run", "id": model_id, "field": "metrics", "value": best["metrics"]}],
-                    requires_user_choice=True,
-                ))
+            recommendations.append(_recommendation(
+                "inspect_validation_errors",
+                "Find supported slices with elevated validation error",
+                "stratum_segments",
+                "A labeled independent validation artifact is available, but no error-segment analysis is saved for this model.",
+                "Segment findings are descriptive and may be noisy across candidate slices. Choose a minimum support appropriate to the decision and confirm any pattern before changing features.",
+                "A supported, actionable error pattern may justify a user-approved feature or data-collection experiment; sparse or unstable slices call for more evidence, not automatic model changes.",
+                [{"source": "artifact", "id": validation["artifact_id"], "kind": "validation",
+                  "rows_evaluated": validation_meta.get("rows_evaluated")},
+                 {"source": "run", "id": model_id, "field": "metrics", "value": best["metrics"]}],
+                requires_user_choice=True,
+            ))
 
     dataset_path = ""
     if model_id:

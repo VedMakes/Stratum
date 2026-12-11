@@ -1,4 +1,5 @@
 from stratum.schemas import ALL_TOOLS
+from stratum.data.splitter import file_sha256
 from stratum.session import create_decision, create_session, get_artifacts, get_decisions, get_session_runs, save_artifact, save_run
 from stratum.tools.tool_recommend import run_recommend
 from stratum.tools.tool_report import run_report
@@ -26,7 +27,7 @@ def _save_run(tmp_path, sid, model_id="run_recommend"):
                 "metric": "accuracy", "model_score": .86, "baseline_score": .57,
                 "improvement": .29, "model_beats_baseline": True,
             },
-            "warnings": ["Holdout has only 7 rows; evaluation metrics may have high uncertainty."],
+            "warnings": ["At least one evaluation class has fewer than 5 rows; per-class metrics are unstable."],
         },
         "provenance": {"dataset": {"rows": 32}},
     })
@@ -48,7 +49,7 @@ def test_recommendations_cite_saved_evidence_and_do_not_choose_or_train(tmp_path
     validation = result["recommendations"][0]
     assert validation["next_tool"] == "stratum_validate"
     assert any(e.get("id") == "run_recommend" for e in validation["evidence"])
-    assert "small" in validation["rationale"]
+    assert "support" in validation["rationale"]
     assert "not an independent validation" in result["recommendations"][1]["trade_off"]
     assert len(get_session_runs(sid)) == 1
     assert get_decisions(sid, status=None) == []
@@ -96,3 +97,26 @@ def test_recommendation_tool_schema_and_available_artifacts(tmp_path):
                    if item["recommendation_id"] == "inspect_validation_errors")
     assert segment["requires_user_choice"] is True
     assert any(item.get("id") == validation_id for item in segment["evidence"])
+
+
+def test_independent_validation_is_not_disqualified_by_a_row_cutoff(tmp_path):
+    data = tmp_path / "source.csv"
+    data.write_text("x,target\n1,0\n2,1\n", encoding="utf-8")
+    sid = create_session(str(data), "target")
+    _save_run(tmp_path, sid)
+    validation = tmp_path / "independent.csv"
+    validation.write_text("x,target\n3,1\n4,0\n5,1\n6,0\n", encoding="utf-8")
+    save_artifact(
+        sid, "validation", str(validation), model_id="run_recommend",
+        metadata={"rows_evaluated": 4, "metrics": {"accuracy": .75},
+                  "source_sha256": file_sha256(validation)},
+    )
+
+    result = run_recommend(sid=sid)
+
+    assert "independent_validation" not in {
+        item["recommendation_id"] for item in result["recommendations"]
+    }
+    assert "inspect_validation_errors" in {
+        item["recommendation_id"] for item in result["recommendations"]
+    }

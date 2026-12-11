@@ -200,8 +200,6 @@ def residual_summary(y_true, y_pred) -> dict:
 def evaluation_warnings(task: str, y_true, metrics: dict, y_score=None) -> list[str]:
     y = np.asarray(y_true)
     warnings = []
-    if len(y) < 30:
-        warnings.append(f"Evaluation has only {len(y)} rows; metrics may be highly uncertain.")
     if task == "regression":
         if np.ptp(y.astype(float)) == 0:
             warnings.append("Target is constant in this evaluation data; R-squared is not informative.")
