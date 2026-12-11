@@ -103,6 +103,12 @@ def test_mlflow_configuration_digest_excludes_uri_credentials_and_query_secrets(
 
     assert first == second
 
+    different_workspace = digest(
+        "model", "artifact", "https://example.test/tracking?workspace=other&token=secret-c",
+        "configured", "s3://bucket/artifacts",
+    )
+    assert different_workspace != first
+
 
 def test_mlflow_remote_timeout_is_reported_as_unavailable(tmp_path, monkeypatch):
     pytest.importorskip("mlflow")

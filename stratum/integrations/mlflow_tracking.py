@@ -6,7 +6,7 @@ import os
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ..common import stratum_home
 from ..data.splitter import file_sha256
@@ -25,7 +25,15 @@ class MLflowTrackingProvider:
         safe_netloc = parsed.hostname or ""
         if parsed.port is not None:
             safe_netloc += f":{parsed.port}"
-        safe_uri = urlunsplit((parsed.scheme, safe_netloc, parsed.path, "", ""))
+        credential_markers = (
+            "token", "secret", "password", "passwd", "credential", "api_key",
+            "apikey", "authorization", "auth",
+        )
+        safe_query = urlencode([
+            (key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+            if not any(marker in key.lower() for marker in credential_markers)
+        ])
+        safe_uri = urlunsplit((parsed.scheme, safe_netloc, parsed.path, safe_query, ""))
         identity = {
             "model_id": model_id,
             "artifact_sha256": artifact_sha256,
