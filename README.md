@@ -598,15 +598,18 @@ only the data passed to its training fit.
 
 ## Privacy And Storage
 
-Raw data and row-level values stay on the machine. The journal stores structured
-session summaries and payloads, not full raw conversation transcripts. When
-enabled, LLM calls use aggregate schema statistics, anonymized target-class
-counts, the user's goal or question, saved metrics and feature names, and
-minimized decision status. Raw target labels, resolved-flag comments/reasoning,
-and data-derived error trees are excluded. Known sensitive column names and
-common email, SSN, UUID, and labeled identifier patterns are redacted, but
-heuristics cannot identify every sensitive value. Calls degrade to local results
-when the provider, key, model, SDK, or API is unavailable.
+CSV rows and original cell values are processed locally and are not included in
+the structured LLM data payload. The journal stores structured session
+summaries and payloads, not full raw conversation transcripts. When enabled,
+LLM calls send aggregate schema statistics, anonymized target-class counts,
+the user's goal or question, saved metrics and feature names, and minimized
+decision status. User-written goal or question text may itself contain
+sensitive values and is transmitted after best-effort heuristic redaction;
+redaction is not a guarantee. Raw target labels, resolved-flag
+comments/reasoning, and data-derived error trees are excluded. Review prompts
+before using an external provider and follow that provider's data-handling
+policy. Calls degrade to local results when the provider, key, model, SDK, or
+API is unavailable.
 
 By default, fitted models are stored under `~/.stratum/models` and sessions under
 `~/.stratum/sessions.db`. Override both with `STRATUM_HOME`, or only the database
