@@ -22,6 +22,22 @@ LABELED_ID_RE = re.compile(
     r"\s*[:=#]?\s*[A-Z0-9][A-Z0-9_-]{3,}",
     re.I,
 )
+ENTITY_VALUE_RE = re.compile(
+    r"\b(customer|client|patient|member|user|account|employee|person|record)"
+    r"\s+([A-Z0-9][A-Z0-9_-]{3,})\b",
+    re.I,
+)
+
+
+def _redact_entity_value(match: re.Match) -> str:
+    value = match.group(2)
+    digit_count = sum(char.isdigit() for char in value)
+    looks_like_identifier = digit_count > 0 and (
+        "-" in value or "_" in value or digit_count >= 2
+    )
+    if not looks_like_identifier:
+        return match.group(0)
+    return f"{match.group(1)} {{redacted_id}}"
 
 
 def pii_name_map(columns) -> dict[str, str]:
@@ -54,6 +70,7 @@ def redact_context(value: Any, columns) -> Any:
             return [redact(child) for child in item]
         if isinstance(item, str):
             result = LABELED_ID_RE.sub("{redacted_id}", item)
+            result = ENTITY_VALUE_RE.sub(_redact_entity_value, result)
             for original, replacement in mapping.items():
                 result = re.sub(re.escape(original), replacement, result, flags=re.I)
             result = EMAIL_RE.sub("{redacted_email}", result)

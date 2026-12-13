@@ -47,6 +47,18 @@ def test_redact_context_is_case_insensitive_and_redacts_common_identifiers():
         assert secret not in encoded
 
 
+def test_redact_context_masks_natural_entity_id_phrasing_without_over_redacting():
+    context = redact_context(
+        {"summary": "Review customer cust-938271; customer churned in 2024; customer Q4."}, []
+    )
+
+    assert "cust-938271" not in context["summary"]
+    assert "customer {redacted_id}" in context["summary"]
+    assert "customer churned" in context["summary"]
+    assert "2024" in context["summary"]
+    assert "customer Q4" in context["summary"]
+
+
 def test_explainer_sanitizes_question_and_minimizes_domain_context(monkeypatch):
     import asyncio
     from stratum.tools import tool_explain
