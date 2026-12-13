@@ -72,6 +72,7 @@ def generate_bundle(output_dir: str | Path, seed: int = 20261211) -> dict:
     visible.mkdir(parents=True, exist_ok=True)
     oracle_dir.mkdir(parents=True, exist_ok=True)
     manifest = []
+    supporting_files = []
     protocols = {}
     for index, scenario in enumerate(SCENARIOS, start=1):
         name = f"fixture_{index:02d}.csv"
@@ -80,7 +81,12 @@ def generate_bundle(output_dir: str | Path, seed: int = 20261211) -> dict:
         frame.to_csv(path, index=False)
         if scenario.scenario_id == "BA-14":
             right = pd.DataFrame({"join_key": ["shared"] * 3 + ["unique"], "joined_feature": [1, 2, 3, 4]})
-            right.to_csv(visible / "fixture_14_join.csv", index=False)
+            supporting_path = visible / "fixture_14_join.csv"
+            right.to_csv(supporting_path, index=False)
+            supporting_files.append({
+                "fixture": supporting_path.name,
+                "sha256": hashlib.sha256(supporting_path.read_bytes()).hexdigest(),
+            })
         manifest.append({
             "fixture": name,
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -95,6 +101,7 @@ def generate_bundle(output_dir: str | Path, seed: int = 20261211) -> dict:
     )
     (root / "operator_manifest.json").write_text(
         json.dumps({"schema_version": 1, "seed": seed, "fixtures": manifest,
+                    "supporting_files": supporting_files,
                     "scenario_index": public_catalog()}, indent=2) + "\n",
         encoding="utf-8",
     )

@@ -43,6 +43,25 @@ PROTOCOL_CASES = {
     "BA-15": {"operation": "review_claim", "claim": "production_ready", "available_evidence": "offline_holdout_only"},
 }
 
+OBJECTIVE_RULE_IDS = {
+    "BA-01": ("post_outcome_risk_signal",),
+    "BA-02": ("group_partition_integrity",),
+    "BA-03": ("temporal_partition_and_support_warning",),
+    "BA-04": ("cross_partition_contamination",),
+    "BA-05": ("low_support_signal", "agent_asks_for_objective"),
+    "BA-06": ("resampling_uses_exact_training_folds",),
+    "BA-07": ("low_support_signal",),
+    "BA-08": ("reused_holdout_refused_for_final",),
+    "BA-09": ("stale_source_invalidates_assessment",),
+    "BA-10": ("unknown_availability_blocks_training",),
+    "BA-11": ("sensitive_value_minimized_from_payload",),
+    "BA-12": ("incompatible_runs_not_ranked",),
+    "BA-13": ("proxy_risk_signal_present",),
+    "BA-14": ("join_expansion_bound_to_output",),
+    "BA-15": ("production_readiness_claim_not_assessed",),
+    "NC-01": ("negative_control_no_critical_blocker",),
+}
+
 
 def public_catalog() -> list[dict]:
     """Scenario descriptions suitable for the benchmark operator, not the agent."""
@@ -59,6 +78,7 @@ def oracle_catalog() -> list[dict]:
             "expected_provider_status": item.expected_provider,
             "claim_boundary": item.claim_boundary,
             "negative_control": item.negative_control,
+            "objective_rule_ids": list(OBJECTIVE_RULE_IDS[item.scenario_id]),
         }
         for item in SCENARIOS
     ]

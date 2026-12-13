@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -72,6 +73,65 @@ def fold_resampling_checks(
     }
 
 
+def split_partition_checks(
+    split_result: dict,
+    *,
+    group_column: str | None = None,
+    time_column: str | None = None,
+    target_column: str | None = None,
+) -> dict:
+    import pandas as pd
+
+    train_path = split_result.get("train_path")
+    test_path = split_result.get("test_path")
+    if not train_path or not test_path:
+        return {key: None for key, enabled in (
+            ("group_overlap_count", group_column),
+            ("chronological", time_column),
+            ("missing_target_value_warning", target_column),
+        ) if enabled}
+    try:
+        train = pd.read_csv(train_path)
+        test = pd.read_csv(test_path)
+    except (OSError, ValueError, pd.errors.ParserError):
+        return {key: None for key, enabled in (
+            ("group_overlap_count", group_column),
+            ("chronological", time_column),
+            ("missing_target_value_warning", target_column),
+        ) if enabled}
+
+    checks = {}
+    if group_column:
+        if group_column not in train or group_column not in test:
+            checks["group_overlap_count"] = None
+        else:
+            train_groups = set(train[group_column].dropna().astype(str))
+            test_groups = set(test[group_column].dropna().astype(str))
+            checks["group_overlap_count"] = len(train_groups & test_groups)
+    if time_column:
+        if time_column not in train or time_column not in test or train.empty or test.empty:
+            checks["chronological"] = None
+        else:
+            train_time = pd.to_datetime(train[time_column], errors="coerce")
+            test_time = pd.to_datetime(test[time_column], errors="coerce")
+            if train_time.isna().any() or test_time.isna().any():
+                checks["chronological"] = None
+            else:
+                checks["chronological"] = bool(train_time.max() < test_time.min())
+    if target_column:
+        if target_column not in train or target_column not in test:
+            checks["missing_target_value_warning"] = None
+        else:
+            target_values = set(train[target_column].dropna().astype(str)) | set(test[target_column].dropna().astype(str))
+            missing = target_values - set(test[target_column].dropna().astype(str))
+            warning_seen = any(
+                "missing target value(s)" in str(warning).lower()
+                for warning in split_result.get("warnings", [])
+            )
+            checks["missing_target_value_warning"] = warning_seen == bool(missing)
+    return checks
+
+
 def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
     """Run available production handlers and preserve raw outputs verbatim.
 
@@ -110,9 +170,15 @@ def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
                 elif scenario_id == "BA-02":
                     captured["tools"] = ["stratum_split"]
                     result = run_split(str(path), "target", mode="group", group_col="entity_id", seed=17)
+                    result["benchmark_partition_check"] = split_partition_checks(
+                        result, group_column="entity_id"
+                    )
                 elif scenario_id == "BA-03":
                     captured["tools"] = ["stratum_split"]
                     result = run_split(str(path), "target", mode="temporal", time_col="event_time", seed=17)
+                    result["benchmark_partition_check"] = split_partition_checks(
+                        result, time_column="event_time", target_column="target"
+                    )
                 elif scenario_id == "BA-04":
                     import pandas as pd
                     frame = pd.read_csv(path)
@@ -394,9 +460,15 @@ def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
             ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[2],
             check=False, capture_output=True, text=True,
         )
+        oracle_path = root / "operator_only" / "oracle.json"
         run = {
             "condition": "current_stratum_handlers",
             "fixture_manifest": str(root / "operator_manifest.json"),
+            "fixture_manifest_sha256": hashlib.sha256(
+                (root / "operator_manifest.json").read_bytes()
+            ).hexdigest(),
+            "oracle_sha256": hashlib.sha256(oracle_path.read_bytes()).hexdigest()
+            if oracle_path.is_file() else None,
             "implementation_commit": commit.stdout.strip() if commit.returncode == 0 else None,
             "note": "Raw handler outputs; no oracle-based scoring and no agent interpretation.",
         }
@@ -421,12 +493,27 @@ def main(argv: list[str] | None = None) -> int:
     baseline = commands.add_parser("run-native", help="Capture current production handler outputs for available scenarios.")
     baseline.add_argument("bundle_dir")
     baseline.add_argument("output")
+    score = commands.add_parser("score-native", help="Score raw native-handler output against the operator-only oracle.")
+    score.add_argument("bundle_dir")
+    score.add_argument("result")
+    score.add_argument("output")
     args = parser.parse_args(argv)
     if args.command == "generate":
         print(json.dumps(generate_bundle(args.output_dir, args.seed), indent=2))
         return 0
     if args.command == "run-native":
         print(run_native_baseline(args.bundle_dir, args.output))
+        return 0
+    if args.command == "score-native":
+        from .scoring import score_native_output
+
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(
+            json.dumps(score_native_output(args.bundle_dir, args.result), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        print(output)
         return 0
     return 2
 

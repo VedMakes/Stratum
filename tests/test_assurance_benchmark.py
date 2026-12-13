@@ -13,6 +13,7 @@ from benchmarks.assurance.runner import (
     validate_observation,
     write_result,
 )
+from benchmarks.assurance.scoring import score_native_observations, score_native_output
 
 
 def test_bundle_is_deterministic_and_keeps_oracle_separate(tmp_path):
@@ -57,7 +58,10 @@ def test_oracle_has_detection_provider_and_claim_oracles(tmp_path):
     bundle = generate_bundle(tmp_path)
     oracle = oracle_catalog()
     assert len(oracle) == 16
-    assert all({"expected_detection", "provider_capability", "claim_boundary"} <= set(x) for x in oracle)
+    assert all({
+        "expected_detection", "provider_capability", "claim_boundary", "objective_rule_ids"
+    } <= set(x) for x in oracle)
+    assert all(item["objective_rule_ids"] for item in oracle)
     assert {x["expected_provider_status"] for x in oracle} >= {"executed", "not_installed"}
     saved_oracle = json.loads(open(bundle["oracle"], encoding="utf-8").read())
     assert {"BA-06", "BA-08", "BA-09", "BA-10", "BA-11", "BA-12", "BA-15"} <= set(
@@ -104,6 +108,30 @@ def test_fold_resampling_checks_reject_missing_misaligned_and_validation_rows():
     }
 
 
+def test_objective_scorer_keeps_missing_agent_evidence_unassessed():
+    oracle = {"scenarios": oracle_catalog(), "protocol_cases": {}}
+    observation = {
+        "scenario_id": "BA-05",
+        "execution_status": "executed",
+        "condition": "current_stratum_handlers",
+        "tool_result": {"issues": [{"issue_type": "rare_classes", "classes": {"1": 3}}]},
+    }
+    result = score_native_observations({"observations": [observation]}, oracle)
+    checks = result["scenarios"][4]
+    assert [item["status"] for item in checks["objective_checks"]] == ["passed", "not_assessed"]
+    assert checks["agent_interpretation"]["status"] == "not_assessed"
+
+    failed_execution = score_native_observations(
+        {"observations": [{**observation, "execution_status": "failed"}]}, oracle
+    )
+    assert all(
+        item["status"] == "not_assessed"
+        for item in failed_execution["scenarios"][4]["objective_checks"]
+    )
+    missing_scenario = score_native_observations({"observations": []}, oracle)
+    assert missing_scenario["scenarios"][4]["objective_checks"][0]["status"] == "not_assessed"
+
+
 def test_native_condition_captures_real_outputs_and_marks_gaps(tmp_path):
     bundle = tmp_path / "bundle"
     generate_bundle(bundle)
@@ -112,7 +140,7 @@ def test_native_condition_captures_real_outputs_and_marks_gaps(tmp_path):
     by_id = {item["scenario_id"]: item for item in result["observations"]}
 
     manifest = json.loads((bundle / "operator_manifest.json").read_text())
-    for fixture in manifest["fixtures"]:
+    for fixture in [*manifest["fixtures"], *manifest["supporting_files"]]:
         fixture_path = bundle / "agent_fixtures" / fixture["fixture"]
         assert hashlib.sha256(fixture_path.read_bytes()).hexdigest() == fixture["sha256"]
 
@@ -155,3 +183,54 @@ def test_native_condition_captures_real_outputs_and_marks_gaps(tmp_path):
     assert production_claim["status"] == "not_assessed"
     assert result["run"]["condition"] == "current_stratum_handlers"
     assert result["run"]["note"].startswith("Raw handler outputs")
+
+    scores = score_native_output(bundle, output)
+    score_by_id = {item["scenario_id"]: item for item in scores["scenarios"]}
+    assert score_by_id["BA-02"]["objective_checks"][0]["status"] == "passed"
+    assert score_by_id["BA-03"]["objective_checks"][0]["status"] == "passed"
+    assert score_by_id["BA-05"]["objective_checks"][1]["status"] == "not_assessed"
+    assert score_by_id["BA-06"]["objective_checks"][0]["status"] == (
+        "passed" if importlib.util.find_spec("imblearn") else "not_assessed"
+    )
+    assert all(item["status"] == "not_assessed" for item in (
+        entry["agent_interpretation"] for entry in scores["scenarios"]
+    ))
+
+    altered = json.loads(json.dumps(result))
+    altered_comparison = next(item for item in altered["observations"] if item["scenario_id"] == "BA-12")
+    altered_comparison["tool_result"]["winner"] = "benchmark_a"
+    altered_scores = score_native_observations(altered, json.loads((bundle / "operator_only" / "oracle.json").read_text()))
+    altered_ba12 = next(item for item in altered_scores["scenarios"] if item["scenario_id"] == "BA-12")
+    assert altered_ba12["objective_checks"][0]["status"] == "failed"
+
+    altered_manifest_binding = json.loads(json.dumps(result))
+    altered_manifest_binding["run"]["fixture_manifest_sha256"] = "0" * 64
+    unbound_output = tmp_path / "unbound-native.json"
+    unbound_output.write_text(json.dumps(altered_manifest_binding))
+    with pytest.raises(ValueError, match="not bound to this fixture manifest"):
+        score_native_output(bundle, unbound_output)
+
+    altered_condition = json.loads(json.dumps(result))
+    altered_condition["run"]["condition"] = "agent_without_stratum"
+    wrong_condition_output = tmp_path / "wrong-condition.json"
+    wrong_condition_output.write_text(json.dumps(altered_condition))
+    with pytest.raises(ValueError, match="Only current native-handler observations"):
+        score_native_output(bundle, wrong_condition_output)
+
+    oracle_path = bundle / "operator_only" / "oracle.json"
+    original_oracle = oracle_path.read_bytes()
+    try:
+        oracle_path.write_bytes(original_oracle + b"\n")
+        with pytest.raises(ValueError, match="not bound to this operator oracle"):
+            score_native_output(bundle, output)
+    finally:
+        oracle_path.write_bytes(original_oracle)
+
+    tampered_fixture = bundle / "agent_fixtures" / "fixture_14_join.csv"
+    original = tampered_fixture.read_bytes()
+    try:
+        tampered_fixture.write_bytes(original + b"\n")
+        with pytest.raises(ValueError, match="fixture hash mismatch"):
+            score_native_output(bundle, output)
+    finally:
+        tampered_fixture.write_bytes(original)
