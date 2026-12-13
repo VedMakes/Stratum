@@ -1,8 +1,9 @@
 from dataclasses import asdict, dataclass
+from importlib.metadata import PackageNotFoundError, distribution
 
 import pandas as pd
 
-from .registry import get_model_spec, normalize_model_name, normalize_task
+from .registry import available_models, get_model_spec, normalize_model_name, normalize_task
 
 
 @dataclass(frozen=True)
@@ -33,8 +34,34 @@ def infer_task(target) -> str:
 def select_auto_model(task: str, rows: int) -> str:
     normalized_task = normalize_task(task)
     if rows < 1000:
-        return "logistic_regression" if normalized_task == "classification" else "random_forest"
-    return "lightgbm"
+        preferred = "logistic_regression" if normalized_task == "classification" else "random_forest"
+    else:
+        preferred = "lightgbm"
+
+    task_models = available_models(normalized_task)
+    optional_models = [
+        name for name in task_models
+        if name != preferred and get_model_spec(name).optional_extra
+    ]
+    core_models = [
+        name for name in task_models
+        if name != preferred and not get_model_spec(name).optional_extra
+    ]
+    for name in [preferred, *optional_models, *core_models]:
+        if _model_is_installed(name):
+            return name
+    raise ValueError(f"No installed model supports {normalized_task}.")
+
+
+def _model_is_installed(name: str) -> bool:
+    spec = get_model_spec(name)
+    if not spec.optional_extra:
+        return True
+    try:
+        distribution(spec.distribution)
+    except PackageNotFoundError:
+        return False
+    return True
 
 
 def tuning_budget(rows: int) -> tuple[str, int, int]:

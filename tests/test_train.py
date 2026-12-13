@@ -228,6 +228,20 @@ def test_core_policy_defaults():
     assert regression.model == "random_forest"
 
 
+def test_large_auto_policy_prefers_available_boosters_then_core_model(monkeypatch):
+    from MLProj import policy
+
+    installed = {"random_forest"}
+    monkeypatch.setattr(policy, "_model_is_installed", lambda name: name in installed)
+    assert policy.select_auto_model("classification", 10_000) == "random_forest"
+
+    installed.add("xgboost")
+    assert policy.select_auto_model("classification", 10_000) == "xgboost"
+
+    installed.add("lightgbm")
+    assert policy.select_auto_model("classification", 10_000) == "lightgbm"
+
+
 def test_regression_baseline_uses_mean_and_reports_directional_improvement():
     evaluation = _baseline_evaluation(
         "regression",
