@@ -134,6 +134,7 @@ def test_model_cv_passes_group_labels_to_sklearn(monkeypatch):
 def test_smote_resamples_only_each_cv_training_fold(monkeypatch):
     pytest.importorskip("imblearn.over_sampling")
     from sklearn.base import BaseEstimator
+    from sklearn.model_selection import StratifiedKFold
     import imblearn.over_sampling
     from MLProj.statistical.logreg import LogRegModel
 
@@ -159,9 +160,15 @@ def test_smote_resamples_only_each_cv_training_fold(monkeypatch):
     assert len(y_prepared) == len(y)
     wrapper._cpu_cross_val_score(X_prepared, y_prepared, {}, 3)
 
+    expected_training_rows = [
+        set(X.iloc[train_idx]["row_id"])
+        for train_idx, _ in StratifiedKFold(
+            n_splits=3, shuffle=True, random_state=42
+        ).split(X, y)
+    ]
     assert len(observed_rows) == 3
     assert all(len(rows) == 20 for rows in observed_rows)
-    assert all(set(rows) < set(range(30)) for rows in observed_rows)
+    assert [set(rows) for rows in observed_rows] == expected_training_rows
 
 
 def test_smote_pipeline_fits_and_predicts_with_categorical_features():

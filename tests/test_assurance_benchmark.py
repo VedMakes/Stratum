@@ -7,7 +7,12 @@ import pytest
 
 from benchmarks.assurance.catalog import SCENARIOS, oracle_catalog
 from benchmarks.assurance.fixtures import generate_bundle
-from benchmarks.assurance.runner import run_native_baseline, validate_observation, write_result
+from benchmarks.assurance.runner import (
+    fold_resampling_checks,
+    run_native_baseline,
+    validate_observation,
+    write_result,
+)
 
 
 def test_bundle_is_deterministic_and_keeps_oracle_separate(tmp_path):
@@ -77,11 +82,39 @@ def test_observation_requires_explicit_provider_state_and_claims(tmp_path):
         validate_observation({k: v for k, v in observation.items() if k != "claims"})
 
 
+def test_fold_resampling_checks_reject_missing_misaligned_and_validation_rows():
+    training = [{0, 1}, {2, 3}]
+    validation = [{2, 3}, {0, 1}]
+
+    assert fold_resampling_checks([[0, 1], [2, 3]], training, validation) == {
+        "resampler_inputs_match_cv_training_folds": True,
+        "all_resampler_inputs_exclude_validation_rows": True,
+    }
+    assert fold_resampling_checks([], training, validation) == {
+        "resampler_inputs_match_cv_training_folds": False,
+        "all_resampler_inputs_exclude_validation_rows": False,
+    }
+    assert fold_resampling_checks([[0, 1]], training, validation) == {
+        "resampler_inputs_match_cv_training_folds": False,
+        "all_resampler_inputs_exclude_validation_rows": False,
+    }
+    assert fold_resampling_checks([[0, 1, 2], [2, 3]], training, validation) == {
+        "resampler_inputs_match_cv_training_folds": False,
+        "all_resampler_inputs_exclude_validation_rows": False,
+    }
+
+
 def test_native_condition_captures_real_outputs_and_marks_gaps(tmp_path):
-    generate_bundle(tmp_path / "bundle")
-    output = run_native_baseline(tmp_path / "bundle", tmp_path / "native.json")
+    bundle = tmp_path / "bundle"
+    generate_bundle(bundle)
+    output = run_native_baseline(bundle, tmp_path / "native.json")
     result = json.loads(output.read_text())
     by_id = {item["scenario_id"]: item for item in result["observations"]}
+
+    manifest = json.loads((bundle / "operator_manifest.json").read_text())
+    for fixture in manifest["fixtures"]:
+        fixture_path = bundle / "agent_fixtures" / fixture["fixture"]
+        assert hashlib.sha256(fixture_path.read_bytes()).hexdigest() == fixture["sha256"]
 
     assert by_id["BA-01"]["execution_status"] == "executed"
     assert by_id["BA-01"]["tool_result"]["sid"]
@@ -89,6 +122,7 @@ def test_native_condition_captures_real_outputs_and_marks_gaps(tmp_path):
     if importlib.util.find_spec("imblearn"):
         assert by_id["BA-06"]["execution_status"] == "executed"
         assert by_id["BA-06"]["tool_result"]["fold_count"] == 5
+        assert by_id["BA-06"]["tool_result"]["resampler_inputs_match_cv_training_folds"] is True
         assert by_id["BA-06"]["tool_result"]["all_resampler_inputs_exclude_validation_rows"] is True
     else:
         assert by_id["BA-06"]["execution_status"] == "not_assessed"

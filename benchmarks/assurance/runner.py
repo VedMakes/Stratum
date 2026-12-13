@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -48,6 +49,27 @@ def write_result(output: str | Path, run: dict, observations: list[dict]) -> Pat
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return path
+
+
+def fold_resampling_checks(
+    sampled_rows: list[list[int]],
+    training_rows: list[set[int]],
+    validation_rows: list[set[int]],
+) -> dict:
+    aligned = bool(sampled_rows) and len(sampled_rows) == len(training_rows) == len(validation_rows)
+    if not aligned:
+        return {
+            "resampler_inputs_match_cv_training_folds": False,
+            "all_resampler_inputs_exclude_validation_rows": False,
+        }
+    observed = [set(rows) for rows in sampled_rows]
+    return {
+        "resampler_inputs_match_cv_training_folds": observed == training_rows,
+        "all_resampler_inputs_exclude_validation_rows": all(
+            rows.isdisjoint(validation)
+            for rows, validation in zip(observed, validation_rows)
+        ),
+    }
 
 
 def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
@@ -112,13 +134,32 @@ def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
                         continue
                     import pandas as pd
                     from MLProj.statistical.logreg import LogRegModel
+                    import MLProj.base_model as base_model
 
                     captured["tools"] = ["MLProj.LogRegModel.cross_validate", "fold_local_resampling"]
                     source_frame = pd.read_csv(path)
                     X = source_frame[["entity_id", "feature"]]
                     y = source_frame["target"]
                     sampled_fold_rows = []
+                    expected_fold_rows = []
+                    validation_fold_rows = []
                     original_smote = imblearn.over_sampling.SMOTE
+                    original_cross_val_score = base_model.cross_val_score
+
+                    def record_cv_splits(estimator, X_fit, y_fit, cv, **kwargs):
+                        groups = kwargs.get("groups")
+                        folds = list(cv.split(X_fit, y_fit, groups))
+                        expected_fold_rows.extend(
+                            set(X_fit.iloc[train_idx]["entity_id"].astype(int))
+                            for train_idx, _ in folds
+                        )
+                        validation_fold_rows.extend(
+                            set(X_fit.iloc[test_idx]["entity_id"].astype(int))
+                            for _, test_idx in folds
+                        )
+                        return original_cross_val_score(
+                            estimator, X_fit, y_fit, cv=folds, **kwargs
+                        )
 
                     class RecordingSMOTE(original_smote):
                         def fit_resample(self, X_fit, y_fit):
@@ -128,6 +169,7 @@ def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
 
                     try:
                         imblearn.over_sampling.SMOTE = RecordingSMOTE
+                        base_model.cross_val_score = record_cv_splits
                         wrapper = LogRegModel(mode="Classifier", crossval=True, use_smote=True)
                         prepared_X, prepared_y = wrapper._prepare_training_data(X, y)
                         wrapper.set_loss_function("accuracy")
@@ -135,12 +177,12 @@ def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
                         score = wrapper._cpu_cross_val_score(prepared_X, prepared_y, {}, wrapper.cv)
                     finally:
                         imblearn.over_sampling.SMOTE = original_smote
-                    full_ids = set(source_frame["entity_id"].astype(int))
+                        base_model.cross_val_score = original_cross_val_score
                     result = {
                         "rows": len(source_frame), "fold_count": len(sampled_fold_rows),
                         "resampler_fit_rows": [len(rows) for rows in sampled_fold_rows],
-                        "all_resampler_inputs_exclude_validation_rows": all(
-                            set(rows) < full_ids for rows in sampled_fold_rows
+                        **fold_resampling_checks(
+                            sampled_fold_rows, expected_fold_rows, validation_fold_rows
                         ),
                         "cv_score": float(score),
                     }
@@ -148,11 +190,13 @@ def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
                     import pandas as pd
                     from stratum.data.splitter import run_split
 
+                    stale_source = Path(temp) / "fixture_09_source.csv"
+                    shutil.copy2(path, stale_source)
                     captured["tools"] = [
                         "stratum_profile", "stratum_assurance_plan", "stratum_split",
                         "stratum_assurance_assess",
                     ]
-                    profile = run_profile(str(path), target="target")
+                    profile = run_profile(str(stale_source), target="target")
                     sid = profile["sid"]
                     spec = {
                         "experiment_id": "benchmark_stale_source", "version": 1,
@@ -163,15 +207,15 @@ def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
                         "split_policy": {"strategy": "stratified"},
                         "primary_metric": "f1", "metric_direction": "maximize",
                     }
-                    plan = run_assurance_plan(str(path), sid, spec)
-                    split = run_split(str(path), "target", mode="stratified", sid=sid)
-                    changed = pd.read_csv(path)
+                    plan = run_assurance_plan(str(stale_source), sid, spec)
+                    split = run_split(str(stale_source), "target", mode="stratified", sid=sid)
+                    changed = pd.read_csv(stale_source)
                     changed["source_version"] = "after_split"
-                    changed.to_csv(path, index=False)
+                    changed.to_csv(stale_source, index=False)
                     result = {
                         "plan": plan, "split": split,
                         "assessment_after_source_change": run_assurance_assess(
-                            str(path), sid, split["split_id"],
+                            str(stale_source), sid, split["split_id"],
                         ),
                     }
                 elif scenario_id == "BA-08":
