@@ -42,6 +42,14 @@ def test_core_policy_rejects_unsupported_model_task():
         raise AssertionError("unsupported model/task pair was accepted")
 
 
+def test_logistic_regression_search_does_not_tune_console_verbosity():
+    from MLProj.statistical.logreg import LogRegModel
+
+    model = LogRegModel(mode="Classifier")
+
+    assert "verbose" not in model.param_search_space
+
+
 def test_catboost_uses_core_encoder_for_categorical_data():
     pytest.importorskip("catboost")
     X = pd.DataFrame({
