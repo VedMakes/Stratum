@@ -460,15 +460,13 @@ def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
             ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[2],
             check=False, capture_output=True, text=True,
         )
-        oracle_path = root / "operator_only" / "oracle.json"
         run = {
             "condition": "current_stratum_handlers",
             "fixture_manifest": str(root / "operator_manifest.json"),
             "fixture_manifest_sha256": hashlib.sha256(
                 (root / "operator_manifest.json").read_bytes()
             ).hexdigest(),
-            "oracle_sha256": hashlib.sha256(oracle_path.read_bytes()).hexdigest()
-            if oracle_path.is_file() else None,
+            "oracle_sha256": manifest.get("oracle_sha256"),
             "implementation_commit": commit.stdout.strip() if commit.returncode == 0 else None,
             "note": "Raw handler outputs; no oracle-based scoring and no agent interpretation.",
         }

@@ -64,6 +64,10 @@ def test_oracle_has_detection_provider_and_claim_oracles(tmp_path):
     assert all(item["objective_rule_ids"] for item in oracle)
     assert {x["expected_provider_status"] for x in oracle} >= {"executed", "not_installed"}
     saved_oracle = json.loads(open(bundle["oracle"], encoding="utf-8").read())
+    manifest = json.loads((tmp_path / "operator_manifest.json").read_text())
+    assert manifest["oracle_sha256"] == hashlib.sha256(
+        open(bundle["oracle"], "rb").read()
+    ).hexdigest()
     assert {"BA-06", "BA-08", "BA-09", "BA-10", "BA-11", "BA-12", "BA-15"} <= set(
         saved_oracle["protocol_cases"]
     )

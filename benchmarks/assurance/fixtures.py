@@ -94,7 +94,8 @@ def generate_bundle(output_dir: str | Path, seed: int = 20261211) -> dict:
         })
         if scenario.scenario_id in PROTOCOL_CASES:
             protocols[scenario.scenario_id] = PROTOCOL_CASES[scenario.scenario_id]
-    (oracle_dir / "oracle.json").write_text(
+    oracle_path = oracle_dir / "oracle.json"
+    oracle_path.write_text(
         json.dumps({"schema_version": 1, "seed": seed, "scenarios": oracle_catalog(),
                     "protocol_cases": protocols}, indent=2) + "\n",
         encoding="utf-8",
@@ -102,6 +103,7 @@ def generate_bundle(output_dir: str | Path, seed: int = 20261211) -> dict:
     (root / "operator_manifest.json").write_text(
         json.dumps({"schema_version": 1, "seed": seed, "fixtures": manifest,
                     "supporting_files": supporting_files,
+                    "oracle_sha256": hashlib.sha256(oracle_path.read_bytes()).hexdigest(),
                     "scenario_index": public_catalog()}, indent=2) + "\n",
         encoding="utf-8",
     )

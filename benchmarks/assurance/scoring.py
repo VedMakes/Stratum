@@ -375,10 +375,13 @@ def score_native_output(bundle_dir: str | Path, result_file: str | Path) -> dict
     expected_manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
     if result_data.get("run", {}).get("fixture_manifest_sha256") != expected_manifest_sha256:
         raise ValueError("Native result is not bound to this fixture manifest.")
-    expected_oracle_sha256 = hashlib.sha256(oracle_path.read_bytes()).hexdigest()
-    if result_data.get("run", {}).get("oracle_sha256") != expected_oracle_sha256:
-        raise ValueError("Native result is not bound to this operator oracle.")
     manifest = json.loads(manifest_bytes)
+    expected_oracle_sha256 = hashlib.sha256(oracle_path.read_bytes()).hexdigest()
+    if (
+        manifest.get("oracle_sha256") != expected_oracle_sha256
+        or result_data.get("run", {}).get("oracle_sha256") != expected_oracle_sha256
+    ):
+        raise ValueError("Native result is not bound to this operator oracle.")
     for item in [*manifest.get("fixtures", []), *manifest.get("supporting_files", [])]:
         fixture_path = root / "agent_fixtures" / item["fixture"]
         try:
