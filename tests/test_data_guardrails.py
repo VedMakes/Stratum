@@ -152,6 +152,29 @@ def test_label_quality_detects_conflicts_and_rare_classes(tmp_path):
     assert "null_labels" in kinds
     assert "conflicting_labels_for_duplicate_features" in kinds
     assert "rare_classes" in kinds
+    conflict = next(
+        issue for issue in result["issues"]
+        if issue["issue_type"] == "conflicting_labels_for_duplicate_features"
+    )
+    assert conflict["severity"] == "medium"
+    assert conflict["count"] == 1
+    assert conflict["affected_rows"] == 2
+
+
+def test_conflicting_labels_on_observed_features_are_not_a_blocking_leakage_finding(tmp_path):
+    path = tmp_path / "outcome-uncertainty.csv"
+    pd.DataFrame({"x": [1, 1, 2], "target": [0, 1, 1]}).to_csv(path, index=False)
+
+    result = run_leakage_deep(str(path), "target")
+    conflict = next(
+        flag for flag in result["flags"]
+        if flag["flag_type"] == "conflicting_labels_for_duplicate_features"
+    )
+
+    assert conflict["severity"] == "medium"
+    assert conflict["count"] == 1
+    assert conflict["affected_rows"] == 2
+    assert result["verdict"] == "risky"
 
 
 def test_join_check_detects_row_explosion_and_target_risk(tmp_path):

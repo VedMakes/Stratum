@@ -395,6 +395,23 @@ def test_source_change_marks_assessment_stale_and_preserves_history(tmp_path):
     assert handoff["provider_executions"][-1]["assessment_stale"] is True
 
 
+def test_assurance_handoff_resolves_evidence_parent_from_scope():
+    from stratum.tools.tool_status import _assurance_handoff
+
+    records = _assurance_handoff({
+        "assessments": [{"assessment_id": "assess_1", "status": "ready_for_training"}],
+        "findings": [],
+        "provider_executions": [],
+        "evidence": [{
+            "evidence_id": "evidence_1",
+            "scope": {"assessment_id": "assess_1"},
+        }],
+    })
+
+    assert records["evidence"][0]["parent_assessment_status"] == "ready_for_training"
+    assert records["evidence"][0]["assessment_stale"] is False
+
+
 def test_assessment_runtime_change_stales_assessment_before_training(tmp_path, monkeypatch):
     source, sid, split, _, assessed, _ = _ready_assessment(tmp_path)
     import stratum.assurance_runtime as runtime

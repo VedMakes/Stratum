@@ -139,7 +139,11 @@ def _assurance_handoff(records: dict) -> dict:
     status_by_id = {item["assessment_id"]: item["status"] for item in assessments}
     for collection in ("findings", "provider_executions", "evidence"):
         for item in records.get(collection, []):
-            parent_status = status_by_id.get(item.get("assessment_id"))
+            scope = item.get("scope")
+            assessment_id = item.get("assessment_id") or (
+                scope.get("assessment_id") if isinstance(scope, dict) else None
+            )
+            parent_status = status_by_id.get(assessment_id)
             item["parent_assessment_status"] = parent_status or "missing"
             item["assessment_stale"] = parent_status == "stale"
     return records
