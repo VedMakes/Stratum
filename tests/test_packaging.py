@@ -26,6 +26,9 @@ def test_pyproject_has_test_and_llm_extras():
     assert "mcp>=1.27,<2" in extras["stratum"]
     assert "imbalanced-learn>=0.14.1" in extras["smote"]
     assert "catboost>=1.2.10" not in config["project"]["dependencies"]
+    assert extras["otlp-http"] == ["opentelemetry-exporter-otlp-proto-http>=1.27,<2"]
+    assert extras["otlp-grpc"] == ["opentelemetry-exporter-otlp-proto-grpc>=1.27,<2"]
+    assert not any("opentelemetry-exporter" in dep for dep in config["project"]["dependencies"])
 
 
 def test_core_registry_import_does_not_require_optional_model_or_viz_packages():

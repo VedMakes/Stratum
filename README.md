@@ -66,6 +66,8 @@ python -m pip install -e ".[smote]"
 python -m pip install -e ".[visualization]"
 python -m pip install -e ".[stratum,llm-openai]"  # MCP plus OpenAI-backed tools
 python -m pip install -e ".[stratum,assurance]"   # MCP plus MLflow and Pandera
+python -m pip install -e ".[otlp-http]"           # optional OpenTelemetry HTTP/protobuf exporter
+python -m pip install -e ".[otlp-grpc]"           # optional OpenTelemetry gRPC exporter
 python -m pip install 'dvc>=3.9,<4'               # optional DVC lineage CLI
 ```
 
@@ -76,15 +78,17 @@ python -m pip install 'dvc>=3.9,<4'               # optional DVC lineage CLI
 | MLflow | `assurance` extra; constrained to `>=3.18,<4`; CI installs it | Run/artifact tracking and opt-in workflow traces. Local traces use MLflow's local SQLite store by default. | Apache-2.0 ([PyPI](https://pypi.org/project/mlflow/3.18.1/)) |
 | Pandera | `assurance` extra; constrained to `>=0.36,<0.37`; CI installs it | Optional structural data-contract checks; unsupported or missing provider states remain explicit. | MIT ([PyPI](https://pypi.org/project/pandera/0.36.0/)) |
 | DVC | Install the CLI separately; a dedicated CI job is configured to exercise the real CLI path | Read-only local repository and pipeline-lineage inspection. No pull, remote access, or pipeline execution. | Apache-2.0 ([PyPI](https://pypi.org/project/dvc/)) |
-| OpenTelemetry OTLP destination | No Stratum exporter extra; user configures and installs the matching exporter | Optional external trace export when explicitly configured. Phoenix server components are not bundled. | Review the exact exporter/backend package before installation or redistribution. |
+| OpenTelemetry OTLP destination | `otlp-http` or `otlp-grpc` extra; protocol-level receiver tests run in CI | Optional external trace export when explicitly configured. Phoenix server components are not bundled. | Apache-2.0 ([HTTP exporter](https://pypi.org/project/opentelemetry-exporter-otlp-proto-http/), [gRPC exporter](https://pypi.org/project/opentelemetry-exporter-otlp-proto-grpc/)) |
 | Evidently, Great Expectations, Fairlearn, Giskard | Not integrated or included in extras | No Stratum capability is claimed for these providers. Use their own supported workflows until an integration is justified and tested. | Not reviewed as Stratum dependencies because they are not included. |
 
 The table records integration scope, not a legal clearance or a complete
 transitive dependency license audit. CI currently targets Python 3.12; the
-assurance job is configured to test the resolver's MLflow and Pandera APIs,
-while the separate DVC job checks the actual optional CLI. The local development
-environment may still report DVC runtime as `not_assessed` until that job or
-another installed-CLI run succeeds.
+assurance job is configured to test the resolver's MLflow and Pandera APIs and
+both OTLP exporter protocols against local receivers, while the separate DVC
+job checks the actual optional CLI. The receiver tests verify OTLP wire-level
+delivery, not interoperability with a particular hosted observability vendor.
+The local development environment may still report DVC runtime as
+`not_assessed` until that job or another installed-CLI run succeeds.
 
 The built-in `auto` model selection only uses models available in the current
 environment. An explicitly selected optional model reports which extra to
@@ -403,7 +407,8 @@ coordination, not a distributed database or high-availability deployment.
    use the same configured MLflow tracking destination as run tracking, or its
    local SQLite store by default.
    If `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is explicitly configured, install
-   the matching OpenTelemetry exporter and review that destination's data
+   `.[otlp-http]` with `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf`, or
+   `.[otlp-grpc]` with protocol `grpc`, and review that destination's data
    policy. MLflow's standard `MLFLOW_TRACE_ENABLE_OTLP_DUAL_EXPORT=true` option
    can be used when both MLflow and the configured OTLP destination should
    receive traces. Stratum does not install or bundle Phoenix.

@@ -26,7 +26,7 @@ jobs:
           cache: pip
 
       - name: Install project and test dependencies
-        run: python -m pip install -e ".[stratum,assurance,test]"
+        run: python -m pip install -e ".[stratum,assurance,otlp-http,otlp-grpc,test]"
 
       - name: Check dependency consistency
         run: python -m pip check
@@ -95,11 +95,24 @@ jobs:
       - name: Install only the core MCP and test dependencies
         run: python -m pip install -e ".[stratum,test]"
 
-      - name: Confirm optional assurance providers are absent
-        run: >-
+      - name: Confirm optional assurance and OTLP providers are absent
+        run: |
           python -c "import importlib.util;
           assert importlib.util.find_spec('mlflow') is None;
           assert importlib.util.find_spec('pandera') is None"
+          python - <<'PY'
+          from importlib.metadata import PackageNotFoundError, version
+
+          for package in (
+              "opentelemetry-exporter-otlp-proto-http",
+              "opentelemetry-exporter-otlp-proto-grpc",
+          ):
+              try:
+                  version(package)
+              except PackageNotFoundError:
+                  continue
+              raise AssertionError(f"Optional exporter unexpectedly installed: {package}")
+          PY
 
       - name: Check core-only provider behavior
         run: >-

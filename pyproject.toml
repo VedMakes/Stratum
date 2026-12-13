@@ -72,6 +72,8 @@ assurance = [
     "mlflow>=3.18,<4",
     "pandera[pandas]>=0.36,<0.37",
 ]
+otlp-http = ["opentelemetry-exporter-otlp-proto-http>=1.27,<2"]
+otlp-grpc = ["opentelemetry-exporter-otlp-proto-grpc>=1.27,<2"]
 
 [project.urls]
 Homepage = "https://github.com/VedMakes/Stratum"
