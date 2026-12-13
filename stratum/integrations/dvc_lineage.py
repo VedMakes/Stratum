@@ -232,8 +232,20 @@ def _data_interpretation(payload) -> str:
 
 
 def _dvc_command_status(command: list[str], root: Path, kind: str) -> dict:
+    compatibility_adjustment = None
     try:
         result = _run(command, root)
+        stderr = (result.stderr or "").lower()
+        if (
+            result.returncode
+            and kind == "pipeline"
+            and "--no-updates" in command
+            and "--no-updates" in stderr
+            and any(marker in stderr for marker in ("unrecognized", "unknown option", "invalid option"))
+        ):
+            command = [argument for argument in command if argument != "--no-updates"]
+            result = _run(command, root)
+            compatibility_adjustment = "removed_unsupported_no_updates_flag"
     except subprocess.TimeoutExpired:
         return {"status": "unavailable", "reason": "timeout"}
     if result.returncode:
@@ -251,11 +263,14 @@ def _dvc_command_status(command: list[str], root: Path, kind: str) -> dict:
     )
     if interpretation == "unrecognized":
         return {"status": "unsupported", "reason": "dvc_json_output_unrecognized"}
-    return {
+    status = {
         "status": "executed",
         "interpretation": interpretation,
         "result": payload,
     }
+    if compatibility_adjustment:
+        status["compatibility_adjustment"] = compatibility_adjustment
+    return status
 
 
 class DvcDatasetLineageProvider:

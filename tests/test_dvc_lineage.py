@@ -210,6 +210,36 @@ def test_dvc_status_timeout_is_unavailable_not_clean(tmp_path, monkeypatch):
     assert result["dvc"]["pipeline_status"] == {"status": "unavailable", "reason": "timeout"}
 
 
+def test_pipeline_status_retries_when_cli_rejects_no_updates_option(tmp_path, monkeypatch):
+    commands = []
+
+    def fake_run(command, cwd, timeout=dvc_lineage.COMMAND_TIMEOUT_SECONDS):
+        commands.append(command)
+        if "--no-updates" in command:
+            return SimpleNamespace(
+                returncode=2, stdout="",
+                stderr="ERROR: unrecognized arguments: --no-updates",
+            )
+        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(dvc_lineage, "_run", fake_run)
+
+    result = dvc_lineage._dvc_command_status(
+        ["/fake/dvc", "status", "--json", "--no-updates"], tmp_path, "pipeline",
+    )
+
+    assert result == {
+        "status": "executed",
+        "interpretation": "no_changes_reported",
+        "result": {},
+        "compatibility_adjustment": "removed_unsupported_no_updates_flag",
+    }
+    assert commands == [
+        ["/fake/dvc", "status", "--json", "--no-updates"],
+        ["/fake/dvc", "status", "--json"],
+    ]
+
+
 @pytest.mark.skipif(shutil.which("dvc") is None, reason="DVC CLI is optional and not installed")
 def test_real_dvc_cli_detects_changed_dependency_without_remote(tmp_path):
     root = tmp_path / "DVC project with spaces"
