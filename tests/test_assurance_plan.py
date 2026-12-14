@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score
 
 from stratum.mcp_server import dispatch_tool
 from stratum.session import get_assurance_records, get_experiment_specs, get_run
@@ -64,7 +65,8 @@ def test_mcp_assurance_plan_binds_real_source_and_preserves_unknowns(tmp_path):
     profile = run_profile(str(source), target="target")
 
     result = asyncio.run(dispatch_tool("stratum_assurance_plan", {
-        "file": str(source), "sid": profile["sid"], "spec": _spec(),
+        "file": str(source), "sid": profile["sid"],
+        "spec": {**_spec(), "primary_metric": "balanced_accuracy"},
     }))
 
     assert "error" not in result
@@ -185,6 +187,7 @@ def test_assurance_assess_executes_checks_and_binds_approval_to_split(tmp_path):
     }).to_csv(source, index=False)
     profile = run_profile(str(source), target="target")
     plan_spec = _spec()
+    plan_spec["primary_metric"] = "balanced_accuracy"
     plan_spec["feature_availability"] = {
         "feature": {"state": "confirmed"},
         "retained": {"state": "confirmed"},
@@ -264,6 +267,7 @@ def test_approved_assessment_trains_only_confirmed_features(tmp_path, monkeypatc
     }).to_csv(source, index=False)
     profile = run_profile(str(source), target="target")
     plan_spec = _spec()
+    plan_spec["primary_metric"] = "balanced_accuracy"
     plan_spec["feature_availability"] = {
         "approved": {"state": "confirmed"},
         "also_approved": {"state": "confirmed"},
@@ -294,7 +298,12 @@ def test_approved_assessment_trains_only_confirmed_features(tmp_path, monkeypatc
             return np.tile([0.6, 0.4], (len(frame), 1))
 
         def evaluate(self, frame, target):
-            return {"accuracy": float(np.mean(self.predict(frame) == np.asarray(target)))}
+            predictions = self.predict(frame)
+            return {
+                "accuracy": float(accuracy_score(target, predictions)),
+                "balanced_accuracy": float(balanced_accuracy_score(target, predictions)),
+                "f1_weighted": float(f1_score(target, predictions, average="weighted")),
+            }
 
         def get_feature_importance(self, frame, target):
             return [{"name": name, "importance": 1.0} for name in frame.columns]
@@ -333,6 +342,9 @@ def test_approved_assessment_trains_only_confirmed_features(tmp_path, monkeypatc
     assert observed["metric"] == plan_spec["primary_metric"]
     assert observed["metric_direction"] == plan_spec["metric_direction"]
     assert get_run(trained["model_id"])["feature_names"] == observed["columns"]
+    saved_run = get_run(trained["model_id"])
+    assert saved_run["training_policy"]["selection"]["metric"] == "balanced_accuracy"
+    assert saved_run["evaluation"]["comparison"]["metric"] == "balanced_accuracy"
 
 
 def test_null_target_labels_are_reported_as_dataset_fault(tmp_path):

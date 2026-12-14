@@ -50,6 +50,23 @@ def test_logistic_regression_search_does_not_tune_console_verbosity():
     assert "verbose" not in model.param_search_space
 
 
+def test_balanced_accuracy_is_used_by_core_cross_validation():
+    rng = np.random.default_rng(42)
+    X = pd.DataFrame({"signal": rng.normal(size=100), "noise": rng.normal(size=100)})
+    y = pd.Series([0] * 80 + [1] * 20)
+    order = rng.permutation(len(y))
+
+    result = train(
+        "classification", "logistic_regression", X.iloc[order], y.iloc[order],
+        tune=True, n_trials=1, timeout=30, crossval=True,
+        metric="balanced_accuracy",
+    )
+
+    assert result.model._score_spec.name == "balanced_accuracy"
+    assert result.model._score_spec.cv_scorer == "balanced_accuracy"
+    assert np.isfinite(result.study.best_value)
+
+
 def test_catboost_uses_core_encoder_for_categorical_data():
     pytest.importorskip("catboost")
     X = pd.DataFrame({

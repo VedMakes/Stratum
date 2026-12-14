@@ -586,9 +586,12 @@ When probabilities are available it also reports ROC-AUC, binary PR-AUC
 (average precision, with the positive class identified in the metrics), and
 Brier score. Regression evaluation reports MAE, RMSE, MSE, and R-squared.
 
-Built-in metrics include `accuracy`, `f1`, and `roc_auc` for classification, and
-`rmse`, `mse`, `mae`, and `r2` for regression. Custom metrics are supported by
-passing a callable with `metric_direction="minimize"` or
+Built-in selection metrics include `accuracy`, `balanced_accuracy`, `f1`, and
+`roc_auc` for classification, and `rmse`, `mse`, `mae`, and `r2` for
+regression. The model-versus-baseline comparison uses the selected objective;
+if that metric is unavailable on the holdout, the comparison is marked
+`not_assessed` rather than substituted with another metric. Custom metrics are
+supported by passing a callable with `metric_direction="minimize"` or
 `metric_direction="maximize"`.
 
 For imbalanced classification, pass `use_smote=True`. Resampling runs inside

@@ -595,6 +595,9 @@ class BaseModel(ABC):
             },
             "Classifier": {
                 "accuracy": ScoreSpec("accuracy", accuracy_score, "maximize", "accuracy"),
+                "balanced_accuracy": ScoreSpec(
+                    "balanced_accuracy", balanced_accuracy_score, "maximize", "balanced_accuracy"
+                ),
                 "f1": ScoreSpec(
                     "f1",
                     lambda y_true, y_pred: f1_score(y_true, y_pred, average="weighted"),

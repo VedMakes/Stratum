@@ -44,8 +44,16 @@ def test_status_ranks_runs_by_latest_saved_selection_objective():
         "task": "classification",
         "training_policy": {"selection": {"metric": "f1", "direction": "maximize"}},
     }
+    balanced_accuracy_run = {
+        "metrics": {"accuracy": .9, "balanced_accuracy": .71},
+        "task": "classification",
+        "training_policy": {
+            "selection": {"metric": "balanced_accuracy", "direction": "maximize"}
+        },
+    }
 
     assert _primary_metric(f1_run) == ("f1_weighted", .8, "maximize")
+    assert _primary_metric(balanced_accuracy_run) == ("balanced_accuracy", .71, "maximize")
     assert _best_run([accuracy_run, f1_run]) is f1_run
 
 

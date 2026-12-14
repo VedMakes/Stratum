@@ -158,7 +158,14 @@ def _load_saved_split(file: str, target: str, sid: str, split_id: str):
     return train_df, test_df, manifest, None
 
 
-def _baseline_evaluation(task: str, y_train, y_test, model_metrics: dict) -> dict:
+def _baseline_evaluation(
+    task: str,
+    y_train,
+    y_test,
+    model_metrics: dict,
+    selection_metric: str | None = None,
+    selection_direction: str | None = None,
+) -> dict:
     dummy = DummyClassifier(strategy="prior") if task == "classification" else DummyRegressor(strategy="mean")
     dummy.fit(np.zeros((len(y_train), 1)), np.asarray(y_train))
     baseline_predictions = dummy.predict(np.zeros((len(y_test), 1)))
@@ -167,16 +174,44 @@ def _baseline_evaluation(task: str, y_train, y_test, model_metrics: dict) -> dic
         task, y_test, baseline_predictions, baseline_scores,
         class_labels=getattr(dummy, "classes_", None),
     )
-    metric = "f1_weighted" if task == "classification" else "rmse"
+    selected_metric = selection_metric or (
+        "f1_weighted" if task == "classification" else "rmse"
+    )
+    metric = {"f1": "f1_weighted"}.get(selected_metric, selected_metric)
+    direction = selection_direction or (
+        "maximize" if task == "classification" or metric == "r2" else "minimize"
+    )
     if metric not in model_metrics or metric not in baseline_metrics:
-        metric = "accuracy" if task == "classification" else "mae"
-    direction = "maximize" if task == "classification" else "minimize"
-    model_score = float(model_metrics[metric])
-    baseline_score = float(baseline_metrics[metric])
-    raw_delta = model_score - baseline_score
-    improvement = raw_delta if direction == "maximize" else -raw_delta
+        comparison = {
+            "metric": metric,
+            "selection_metric": selected_metric,
+            "direction": direction,
+            "status": "not_assessed",
+            "reason": "The selected metric is unavailable for the model or baseline on this evaluation set.",
+        }
+        comparison_warning = (
+            f"Selected metric '{metric}' is unavailable for the model or baseline; "
+            "the baseline comparison is not assessed."
+        )
+    else:
+        model_score = float(model_metrics[metric])
+        baseline_score = float(baseline_metrics[metric])
+        raw_delta = model_score - baseline_score
+        improvement = raw_delta if direction == "maximize" else -raw_delta
+        comparison = {
+            "metric": metric,
+            "selection_metric": selected_metric,
+            "direction": direction,
+            "model_score": model_score,
+            "baseline_score": baseline_score,
+            "improvement": improvement,
+            "model_beats_baseline": improvement > 0,
+        }
+        comparison_warning = None
 
     warnings = []
+    if comparison_warning:
+        warnings.append(comparison_warning)
     if len(y_test) < 30:
         warnings.append(
             f"Holdout has only {len(y_test)} rows; evaluation metrics may have high uncertainty."
@@ -202,14 +237,7 @@ def _baseline_evaluation(task: str, y_train, y_test, model_metrics: dict) -> dic
             "name": "prior_dummy" if task == "classification" else "mean_dummy",
             "metrics": baseline_metrics,
         },
-        "comparison": {
-            "metric": metric,
-            "direction": direction,
-            "model_score": model_score,
-            "baseline_score": baseline_score,
-            "improvement": improvement,
-            "model_beats_baseline": improvement > 0,
-        },
+        "comparison": comparison,
         "warnings": warnings,
     }
 
@@ -488,7 +516,27 @@ def run_train(
         evaluation_reuse_count = save_evaluation_use(evaluation_use)
         evaluation_use_recorded = True
         metrics = result.evaluate(X_test, y_test)
-        evaluation = _baseline_evaluation(selected_task, y_train, y_test, metrics)
+        direction = (
+            str(result.study.direction).lower().split(".")[-1]
+            if result.study is not None else ("minimize" if selected_task == "regression" else "maximize")
+        )
+        selection_metric = metric or ("accuracy" if selected_task == "classification" else "rmse")
+        requested_direction = (metric_direction or "").strip().lower()
+        direction_aliases = {
+            "max": "maximize", "maximize": "maximize", "higher": "maximize",
+            "higher_is_better": "maximize", "min": "minimize", "minimize": "minimize",
+            "lower": "minimize", "lower_is_better": "minimize",
+        }
+        selection_direction = direction_aliases.get(requested_direction) or {
+            "accuracy": "maximize", "balanced_accuracy": "maximize",
+            "f1": "maximize", "roc_auc": "maximize",
+            "rmse": "minimize", "mse": "minimize", "mae": "minimize", "r2": "maximize",
+        }.get(selection_metric, direction)
+        evaluation = _baseline_evaluation(
+            selected_task, y_train, y_test, metrics,
+            selection_metric=selection_metric,
+            selection_direction=selection_direction,
+        )
         if evaluation_reuse_count:
             evaluation["warnings"].append(
                 "This source dataset or exact evaluation rows were used in an earlier evaluation; treat the score as selection evidence, not an untouched final result."
@@ -531,21 +579,6 @@ def run_train(
     artifact_path = model_dir / f"{model_id}.joblib"
     result.save(artifact_path)
     top5 = result.summarize_trials()
-    direction = (
-        str(result.study.direction).lower().split(".")[-1]
-        if result.study is not None else ("minimize" if selected_task == "regression" else "maximize")
-    )
-    selection_metric = metric or ("accuracy" if selected_task == "classification" else "rmse")
-    requested_direction = (metric_direction or "").strip().lower()
-    direction_aliases = {
-        "max": "maximize", "maximize": "maximize", "higher": "maximize",
-        "higher_is_better": "maximize", "min": "minimize", "minimize": "minimize",
-        "lower": "minimize", "lower_is_better": "minimize",
-    }
-    selection_direction = direction_aliases.get(requested_direction) or {
-        "accuracy": "maximize", "f1": "maximize", "roc_auc": "maximize",
-        "rmse": "minimize", "mse": "minimize", "mae": "minimize", "r2": "maximize",
-    }.get(selection_metric, direction)
     training_policy = policy.to_dict()
     training_policy["selection"] = {
         "metric": selection_metric,

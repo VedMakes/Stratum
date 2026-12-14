@@ -46,7 +46,10 @@ class ExperimentSpec:
         if self.metric_direction not in {"minimize", "maximize"}:
             raise ValueError("metric_direction must be minimize or maximize")
         metric_directions = (
-            {"accuracy": "maximize", "f1": "maximize", "roc_auc": "maximize"}
+            {
+                "accuracy": "maximize", "balanced_accuracy": "maximize",
+                "f1": "maximize", "roc_auc": "maximize",
+            }
             if self.task == "classification" else
             {"mse": "minimize", "mae": "minimize", "rmse": "minimize", "r2": "maximize"}
         )

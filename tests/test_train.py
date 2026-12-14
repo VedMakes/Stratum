@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score
 
 from stratum.session import create_session, get_run
 from stratum.data.splitter import run_split
@@ -33,7 +34,12 @@ class FakeResult:
         return self.estimator.predict(X)
 
     def evaluate(self, X, y):
-        return {"accuracy": float(np.mean(self.predict(X) == np.asarray(y)))}
+        predictions = self.predict(X)
+        return {
+            "accuracy": float(accuracy_score(y, predictions)),
+            "balanced_accuracy": float(balanced_accuracy_score(y, predictions)),
+            "f1_weighted": float(f1_score(y, predictions, average="weighted")),
+        }
 
     def get_feature_importance(self, X, y):
         return [
@@ -102,7 +108,8 @@ def test_train_uses_holdout_and_persists(binary_csv, monkeypatch, tmp_path):
     assert saved_run["split_metadata"]["split_id"] == split["split_id"]
     assert saved_run["split_metadata"]["strategy"] == "stratified"
     assert saved_run["evaluation"]["baseline"]["name"] == "prior_dummy"
-    assert saved_run["evaluation"]["comparison"]["metric"] == "accuracy"
+    assert saved_run["evaluation"]["comparison"]["metric"] == "f1_weighted"
+    assert saved_run["evaluation"]["comparison"]["selection_metric"] == "f1"
     assert seen["kwargs"]["metric"] == "f1"
     assert saved_run["training_policy"]["selection"]["metric"] == "f1"
     assert saved_run["training_policy"]["selection"]["direction"] == "maximize"
@@ -264,6 +271,32 @@ def test_classification_baseline_warns_for_missing_or_rare_holdout_classes():
     )
 
     assert any("fewer than 5 rows" in warning for warning in evaluation["warnings"])
+
+
+def test_baseline_comparison_uses_selected_metric_without_substitution():
+    evaluation = _baseline_evaluation(
+        "classification",
+        pd.Series([0] * 80 + [1] * 20),
+        pd.Series([0] * 40 + [1] * 10),
+        {"accuracy": .9, "f1_weighted": .88, "balanced_accuracy": .78},
+        selection_metric="balanced_accuracy",
+        selection_direction="maximize",
+    )
+
+    assert evaluation["comparison"]["metric"] == "balanced_accuracy"
+    assert evaluation["comparison"]["model_score"] == .78
+    assert evaluation["comparison"]["baseline_score"] == .5
+
+    unavailable = _baseline_evaluation(
+        "classification",
+        pd.Series([0] * 80 + [1] * 20),
+        pd.Series([0] * 40 + [1] * 10),
+        {"accuracy": .9, "f1_weighted": .88},
+        selection_metric="roc_auc",
+        selection_direction="maximize",
+    )
+    assert unavailable["comparison"]["status"] == "not_assessed"
+    assert "improvement" not in unavailable["comparison"]
 
 
 def test_inference_timing_reports_method_and_batch_context():
