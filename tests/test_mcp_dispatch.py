@@ -163,6 +163,11 @@ def test_stdio_subprocess_calls_tools_and_persists_session(tmp_path):
                 assert {tool.name for tool in tools.tools} == {
                     tool["name"] for tool in ALL_TOOLS
                 }
+                assurance_plan = next(
+                    tool for tool in tools.tools if tool.name == "stratum_assurance_plan"
+                )
+                assert "majority-class baseline" in assurance_plan.description
+                assert "ask about error costs" in assurance_plan.description
                 profiled = structured_content(await asyncio.wait_for(
                     session.call_tool(
                         "stratum_profile", {"file": str(dataset.resolve())},
