@@ -56,3 +56,13 @@ def test_profile_schema_can_capture_concise_local_question_context():
     schema = next(tool for tool in ALL_TOOLS if tool["name"] == "stratum_profile")
     assert "goal" in schema["inputSchema"]["properties"]
     assert "conversation transcript" in schema["description"]
+
+
+def test_assurance_plan_guides_accuracy_objectives_under_class_imbalance():
+    schema = next(tool for tool in ALL_TOOLS if tool["name"] == "stratum_assurance_plan")
+    description = schema["description"]
+    assert "majority-class baseline" in description
+    assert "per-class support" in description
+    assert "ask about error costs" in description
+    assert "do not affirm accuracy as suitable" in description
+    assert "metrics supported for selection" in description

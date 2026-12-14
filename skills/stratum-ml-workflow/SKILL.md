@@ -16,6 +16,23 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
   made, what one row represents, and whether rows share entities or time order.
 - Do not assume a target, prediction horizon, acceptable error trade-off, or
   feature availability. Ask when the answer could change the method.
+- For classification, inspect class prevalence and per-class support before
+  treating a requested metric as a model-selection objective. When classes are
+  severely imbalanced and accuracy is the only stated objective, show the
+  majority-class baseline and minority support, then ask whether accuracy is
+  intentional given the resulting error trade-off or what errors/costs matter
+  instead. Do not silently replace the user's objective, but do not affirm
+  accuracy as suitable or recommend a "best" model before that clarification.
+- Record an unresolved metric trade-off with `stratum_create_decision` using
+  `decision_type="metric_preference"`; leave it pending until the user answers.
+  This records the open choice, not user consent. If continuing with an
+  explicitly requested exploratory run, label the metric provisional and keep
+  any conclusion bounded to that metric.
+- Distinguish metrics Stratum reports from metrics its current model API can
+  optimize. Check the live `stratum_assurance_plan` and `stratum_train` tool
+  descriptions before suggesting a selection metric; if a useful metric is
+  reported but unsupported for selection, state that limitation rather than
+  implying it can drive model choice.
 - If the user only wants a quick description, do not force a modeling workflow.
 
 ## Recover And Inspect
