@@ -191,6 +191,45 @@ def test_stability_reports_fold_variance(tmp_path):
     assert artifact["metadata"]["protocol"] == result["protocol"]
 
 
+def test_stability_maps_saved_selection_metrics_to_sklearn_scorers():
+    from stratum.tools.tool_stability import _scoring
+
+    assert _scoring("classification", None, "accuracy") == "accuracy"
+    assert _scoring("classification", None, "balanced_accuracy") == "balanced_accuracy"
+    assert _scoring("classification", None, "f1") == "f1_weighted"
+    assert _scoring("classification", None, "roc_auc") == "roc_auc"
+    assert _scoring("regression", None, "mse") == "neg_mean_squared_error"
+    assert _scoring("regression", None, "mae") == "neg_mean_absolute_error"
+    assert _scoring("regression", None, "rmse") == "neg_root_mean_squared_error"
+    assert _scoring("regression", None, "r2") == "r2"
+    assert _scoring("classification", "accuracy", "balanced_accuracy") == "accuracy"
+
+
+def test_stability_defaults_to_saved_selection_metric_and_allows_override(tmp_path):
+    sid = create_session(str(tmp_path / "train.csv"), "target")
+    model_id = _save_classifier(tmp_path, sid)
+    save_run(sid, model_id, Result(), {"accuracy": .9}, metadata={
+        "model_name": "logistic_regression", "task": "classification",
+        "feature_names": ["score"], "target_col": "target",
+        "artifact_path": str(tmp_path / f"{model_id}.joblib"),
+        "provenance": _provenance(tmp_path / f"{model_id}.joblib"),
+        "training_policy": {"selection": {"metric": "balanced_accuracy", "direction": "maximize"}},
+    })
+    data = tmp_path / "selection_metric.csv"
+    _training_frame(60).to_csv(data, index=False)
+
+    selected = run_stability(model_id, str(data), sid=sid, folds=3, repeats=1)
+    overridden = run_stability(
+        model_id, str(data), sid=sid, folds=3, repeats=1, metric="accuracy",
+    )
+
+    assert selected["protocol"]["metric"] == "balanced_accuracy"
+    assert selected["protocol"]["metric_source"] == "training_selection"
+    assert selected["protocol"]["training_selection_metric"] == "balanced_accuracy"
+    assert overridden["protocol"]["metric"] == "accuracy"
+    assert overridden["protocol"]["metric_source"] == "explicit_override"
+
+
 def test_stability_repeats_iid_cv_and_reports_descriptive_spread(tmp_path):
     sid = create_session(str(tmp_path / "train.csv"), "target")
     model_id = _save_classifier(tmp_path, sid)

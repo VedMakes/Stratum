@@ -17,9 +17,17 @@ from ..session import save_artifact
 from .eval_common import load_labeled_frame, load_run_model
 
 
-def _scoring(task: str, metric: str | None) -> str:
+def _scoring(task: str, metric: str | None, selection_metric: str | None = None) -> str:
     if metric:
         return metric
+    if selection_metric:
+        aliases = {
+            "f1": "f1_weighted",
+            "mse": "neg_mean_squared_error",
+            "mae": "neg_mean_absolute_error",
+            "rmse": "neg_root_mean_squared_error",
+        }
+        return aliases.get(selection_metric, selection_metric)
     return "neg_root_mean_squared_error" if task == "regression" else "f1_weighted"
 
 
@@ -151,7 +159,13 @@ def run_stability(
     if method in {"time_series", "time_series_grouped_by_timestamp"} and folds > len(X) - temporal_gap - 1:
         return {"error": "folds and temporal gap leave insufficient rows for ordered evaluation."}
 
-    scorer = _scoring(run["task"], metric)
+    saved_selection_metric = (
+        (run.get("training_policy") or {}).get("selection") or {}
+    ).get("metric")
+    try:
+        scorer = _scoring(run["task"], metric, saved_selection_metric)
+    except ValueError as exc:
+        return {"error": str(exc)}
     fingerprint_columns = list(run.get("feature_names") or [])
     fingerprint_columns.append(target or run.get("target_col"))
     if strategy == "group":
@@ -167,6 +181,11 @@ def run_stability(
         "repeats": repeats,
         "seed": seed,
         "metric": scorer,
+        "metric_source": (
+            "explicit_override" if metric else
+            "training_selection" if saved_selection_metric else "task_default"
+        ),
+        "training_selection_metric": saved_selection_metric,
         "split_strategy": strategy,
         "time_col": temporal_time_col or (parameters.get("time_col") if strategy == "temporal" else None),
         "gap_rows": temporal_gap if strategy == "temporal" and not planned_temporal else None,
