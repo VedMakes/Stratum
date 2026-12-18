@@ -370,6 +370,15 @@ coordination, not a distributed database or high-availability deployment.
    without a `split_id` retains a deterministic internal holdout and records
    its strategy. Tuning from group
    and temporal splits uses GroupKFold and TimeSeriesSplit respectively;
+   an assurance spec may also declare an explicit `validation_plan` with
+   `strategy: "time_series"`, `time_column`, `n_splits`, optional
+   `gap_periods`, and a rationale. This applies chronological walk-forward CV
+   inside the training partition and keeps equal timestamps in the same fold.
+   `gap_periods` counts unique ordered time values; the plan is never inferred
+   from the outer split. Its outer policy must be temporal or
+   predefined, and assessment blocks it unless every training time precedes
+   every test time. Missing, invalid, or insufficient
+   time values stop training rather than silently switching to random CV.
    predefined splits reject exact row-value overlap across partitions. Training
    compares against a majority-prior classifier or mean-prediction regressor on
    the same holdout, and returns per-class scores, probability metrics when

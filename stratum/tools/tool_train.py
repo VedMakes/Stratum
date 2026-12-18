@@ -23,6 +23,57 @@ from .eval_common import (
     inference_timing,
     residual_summary,
 )
+
+
+class _TimestampGroupedTimeSeriesSplit:
+    """Walk-forward CV over unique ordered time values, keeping ties together."""
+
+    def __init__(self, ordered_times: pd.Series, n_splits: int, gap_periods: int):
+        self._ordered_times = ordered_times.reset_index(drop=True)
+        self.n_splits = n_splits
+        self.gap_periods = gap_periods
+        self._unique_times = self._ordered_times.drop_duplicates().reset_index(drop=True)
+        if len(self._unique_times) <= n_splits:
+            raise ValueError(
+                f"Time-series validation needs more than {n_splits} unique training periods; "
+                f"found {len(self._unique_times)}."
+            )
+        self._splitter = TimeSeriesSplit(n_splits=n_splits, gap=gap_periods)
+        self._folds = list(self._splitter.split(np.arange(len(self._unique_times))))
+        self._period_codes = pd.factorize(self._ordered_times, sort=True)[0]
+
+    def get_n_splits(self, X=None, y=None, groups=None):
+        return self.n_splits
+
+    def split(self, X, y=None, groups=None):
+        if len(X) != len(self._period_codes):
+            raise ValueError("Time-series splitter row count does not match training data.")
+        for train_periods, valid_periods in self._folds:
+            train_rows = np.flatnonzero(np.isin(self._period_codes, train_periods))
+            valid_rows = np.flatnonzero(np.isin(self._period_codes, valid_periods))
+            if not len(train_rows) or not len(valid_rows):
+                raise ValueError("Time-series validation produced an empty training or validation fold.")
+            yield train_rows, valid_rows
+
+
+def _ordered_time_values(values: pd.Series, column: str) -> pd.Series:
+    if values.isna().any():
+        raise ValueError(f"Validation time column '{column}' contains null values.")
+    if pd.api.types.is_bool_dtype(values.dtype) or values.map(
+        lambda value: isinstance(value, (bool, np.bool_))
+    ).any():
+        raise ValueError(f"Validation time column '{column}' cannot contain boolean values.")
+    if pd.api.types.is_numeric_dtype(values.dtype):
+        parsed = pd.to_numeric(values, errors="coerce")
+        failures = ~np.isfinite(parsed.to_numpy(dtype=float))
+    else:
+        parsed = pd.to_datetime(values, errors="coerce", utc=True)
+        failures = parsed.isna().to_numpy()
+    if failures.any():
+        raise ValueError(
+            f"Validation time column '{column}' contains {int(failures.sum())} invalid values."
+        )
+    return parsed.reset_index(drop=True)
 from ..session import (
     ensure_session,
     finalize_evaluation_use,
@@ -465,7 +516,37 @@ def run_train(
         return {"error": "Training split must contain at least two target classes."}
     cv_splitter = None
     cv_groups = None
-    if split_metadata["strategy"] == "group":
+    validation_plan = (active_spec or {}).get("validation_plan")
+    if validation_plan is not None:
+        if split_metadata["strategy"] == "group":
+            return {
+                "error": (
+                    "The configured time_series validation_plan cannot be combined with a "
+                    "group outer split. Define a group-aware validation plan instead."
+                )
+            }
+        time_column = validation_plan["time_column"]
+        if time_column not in train_df.columns:
+            return {"error": f"Validation time column '{time_column}' is absent from the saved training split."}
+        try:
+            ordered_times = _ordered_time_values(train_df[time_column], time_column)
+            order = np.argsort(ordered_times.to_numpy(), kind="stable")
+            ordered_times = ordered_times.iloc[order].reset_index(drop=True)
+            cv_splitter = _TimestampGroupedTimeSeriesSplit(
+                ordered_times,
+                n_splits=validation_plan["n_splits"],
+                gap_periods=validation_plan.get("gap_periods", 0),
+            )
+        except (TypeError, ValueError) as exc:
+            return {"error": f"Unable to honor the configured time_series validation_plan: {exc}"}
+        X_train = X_train.iloc[order].reset_index(drop=True)
+        y_train = y_train.iloc[order].reset_index(drop=True)
+        split_metadata["cv_strategy"] = "time_series_grouped_by_timestamp"
+        split_metadata["cv_splits"] = validation_plan["n_splits"]
+        split_metadata["cv_order_column"] = time_column
+        split_metadata["cv_gap_periods"] = validation_plan.get("gap_periods", 0)
+        split_metadata["cv_unique_periods"] = int(ordered_times.nunique())
+    elif split_metadata["strategy"] == "group":
         group_col = split_metadata.get("parameters", {}).get("group_col")
         groups = train_df[group_col]
         n_splits = min(5, int(groups.nunique()))
@@ -494,7 +575,7 @@ def run_train(
             preset=policy.preset,
             n_trials=policy.n_trials,
             timeout=policy.timeout,
-            crossval=policy.crossval,
+            crossval=policy.crossval or cv_splitter is not None,
             cv_splitter=cv_splitter,
             cv_groups=cv_groups,
             metric=metric,
@@ -587,6 +668,8 @@ def run_train(
         "cross_validation_enabled": bool(policy.crossval or cv_splitter is not None),
     }
     if active_spec:
+        if validation_plan is not None:
+            training_policy["validation_plan"] = dict(validation_plan)
         training_policy["assurance"] = {
             "experiment_id": active_spec["experiment_id"],
             "spec_version": active_spec["version"],

@@ -185,7 +185,7 @@ def test_group_split_training_excludes_group_feature(tmp_path, monkeypatch):
 
     assert "error" not in result
     assert observed["columns"] == ["signal"]
-    assert observed["kwargs"]["crossval"] is False
+    assert observed["kwargs"]["crossval"] is True
     assert observed["kwargs"]["cv_splitter"].n_splits == 5
     assert len(observed["kwargs"]["cv_groups"]) == split["train_rows"]
     assert result["split_metadata"]["cv_strategy"] == "group_kfold"
@@ -223,6 +223,127 @@ def test_temporal_training_uses_time_series_cv(tmp_path, monkeypatch):
     assert observed["cv_splitter"].n_splits == 5
     assert observed["cv_groups"] is None
     assert result["split_metadata"]["cv_strategy"] == "time_series"
+
+
+def test_timestamp_grouped_time_series_split_respects_order_ties_and_gap():
+    from stratum.tools.tool_train import _TimestampGroupedTimeSeriesSplit
+    import pytest
+
+    times = pd.Series(pd.date_range("2025-01-01", periods=20).repeat(2))
+    splitter = _TimestampGroupedTimeSeriesSplit(times, n_splits=3, gap_periods=1)
+    folds = list(splitter.split(np.zeros((len(times), 1))))
+
+    assert len(folds) == 3
+    for train_idx, valid_idx in folds:
+        train_times = times.iloc[train_idx]
+        valid_times = times.iloc[valid_idx]
+        assert train_times.max() < valid_times.min()
+        assert not set(train_times).intersection(valid_times)
+        assert len(train_idx) == len(set(train_idx))
+    first_train, first_valid = folds[0]
+    assert times.iloc[first_valid].min() - times.iloc[first_train].max() == pd.Timedelta(days=2)
+
+    with pytest.raises(ValueError, match="invalid values"):
+        tool_train._ordered_time_values(pd.Series(["2025-01-01", "not-a-time"]), "when")
+    with pytest.raises(ValueError, match="null values"):
+        tool_train._ordered_time_values(pd.Series(["2025-01-01", None]), "when")
+    with pytest.raises(ValueError, match="boolean values"):
+        tool_train._ordered_time_values(pd.Series([True, False]), "when")
+    with pytest.raises(ValueError, match="invalid values"):
+        tool_train._ordered_time_values(pd.Series([1.0, np.inf]), "when")
+    with pytest.raises(ValueError, match="needs more than 2 unique training periods"):
+        _TimestampGroupedTimeSeriesSplit(pd.Series(pd.date_range("2025-01-01", periods=2)), 2, 0)
+
+
+def test_assurance_validation_plan_is_honored_for_predefined_split(tmp_path, monkeypatch):
+    import asyncio
+
+    from stratum.mcp_server import dispatch_tool
+    from stratum.tools.tool_profile import run_profile
+
+    period = np.repeat(np.arange(50), 2)
+    rng = np.random.default_rng(8)
+    df = pd.DataFrame({
+        "signal": period,
+        "snapshot_time": pd.to_datetime("2025-01-01") + pd.to_timedelta(period, unit="D"),
+        "partition": np.where(period < 40, "train", "test"),
+        "target": rng.integers(0, 2, size=len(period)),
+    }).sample(frac=1, random_state=12).reset_index(drop=True)
+    path = tmp_path / "predefined_temporal_cv.csv"
+    df.to_csv(path, index=False)
+    profile = run_profile(str(path), target="target")
+    spec = {
+        "experiment_id": "exp_temporal_cv", "version": 1,
+        "objective": "Estimate the supplied outcome", "task": "classification",
+        "target_column": "target", "row_unit": "one observed row",
+        "prediction_time": "snapshot_time",
+        "feature_availability": {"signal": {"state": "confirmed"}},
+        "split_policy": {
+            "strategy": "predefined", "split_col": "partition",
+            "train_value": "train", "test_value": "test",
+        },
+        "primary_metric": "balanced_accuracy", "metric_direction": "maximize",
+        "validation_plan": {
+            "strategy": "time_series", "time_column": "snapshot_time",
+            "n_splits": 3, "gap_periods": 1,
+            "rationale": "Evaluate forward in time within the training period",
+        },
+    }
+    planned = asyncio.run(dispatch_tool("stratum_assurance_plan", {
+        "file": str(path), "sid": profile["sid"], "spec": spec,
+    }))
+    split = asyncio.run(dispatch_tool("stratum_split", {
+        "file": str(path), "target": "target", "mode": "predefined",
+        "split_col": "partition", "sid": profile["sid"],
+    }))
+    assessed = asyncio.run(dispatch_tool("stratum_assurance_assess", {
+        "file": str(path), "sid": profile["sid"], "split_id": split["split_id"],
+    }))
+    assert planned["assessment_status"] == "planned"
+    assert assessed["assessment_status"] == "ready_for_training", assessed
+    assert assessed["checks"]["temporal_validation_protocol"]["status"] == "pass"
+
+    observed = {}
+
+    def fake_train(task, model, X, y, **kwargs):
+        observed.update(X=X.copy(), kwargs=kwargs)
+        return FakeResult()
+
+    policy = type("Policy", (), {
+        "task": "classification", "model": "random_forest", "preset": "fast",
+        "n_trials": 3, "timeout": 30, "crossval": False,
+        "to_dict": lambda self: {
+            "task": self.task, "model": self.model, "preset": self.preset,
+            "n_trials": self.n_trials, "timeout": self.timeout, "crossval": self.crossval,
+        },
+    })()
+    monkeypatch.setattr(tool_train, "core_train", lambda: fake_train)
+    monkeypatch.setattr(tool_train, "core_policy", lambda: lambda *args, **kwargs: policy)
+    monkeypatch.setattr(
+        tool_train.MLflowTrackingProvider, "log_run",
+        lambda self, **kwargs: {"provider": "mlflow", "status": "skipped_disabled"},
+    )
+
+    result = tool_train.run_train(
+        str(path), "target", sid=profile["sid"], split_id=split["split_id"],
+    )
+
+    assert "error" not in result, result
+    assert observed["X"]["signal"].tolist() == np.repeat(np.arange(40), 2).tolist()
+    cv = observed["kwargs"]["cv_splitter"]
+    assert cv.get_n_splits() == 3
+    assert observed["kwargs"]["crossval"] is True
+    for train_idx, valid_idx in cv.split(observed["X"]):
+        train_times = cv._ordered_times.iloc[train_idx]
+        valid_times = cv._ordered_times.iloc[valid_idx]
+        assert train_times.max() < valid_times.min()
+        assert not set(train_times).intersection(valid_times)
+    assert result["split_metadata"]["cv_strategy"] == "time_series_grouped_by_timestamp"
+    assert result["split_metadata"]["cv_order_column"] == "snapshot_time"
+    assert result["split_metadata"]["cv_gap_periods"] == 1
+    saved = get_run(result["model_id"])
+    assert saved["training_policy"]["validation_plan"] == spec["validation_plan"]
+    assert saved["training_policy"]["selection"]["cross_validation_enabled"] is True
 
 
 def test_core_policy_defaults():

@@ -130,6 +130,39 @@ def test_train_routes_custom_cv_splitter_and_groups(monkeypatch):
     assert result.metadata["crossval"] is True
 
 
+def test_cuda_custom_cross_validation_honors_supplied_splitter(monkeypatch):
+    import sys
+    import types
+
+    from MLProj.statistical.logreg import LogRegModel
+
+    monkeypatch.setitem(sys.modules, "cupy", types.ModuleType("cupy"))
+    X = pd.DataFrame({"ordered": np.arange(8)})
+    y = pd.Series(np.arange(8))
+    seen = []
+
+    class Splitter:
+        def split(self, X, y, groups=None):
+            yield np.array([0, 1, 2]), np.array([3, 4])
+            yield np.array([0, 1, 2, 3, 4]), np.array([5, 6, 7])
+
+    class Estimator:
+        def fit(self, X, y):
+            return self
+
+    model = LogRegModel(mode="Classifier")
+    monkeypatch.setattr(model, "_build_model", lambda params, use_cuda=False: Estimator())
+    monkeypatch.setattr(
+        model, "_score_estimator",
+        lambda estimator, X_valid, y_valid: seen.append(X_valid["ordered"].tolist()) or len(X_valid),
+    )
+
+    score = model._custom_cross_val_score(X, y, {}, Splitter())
+
+    assert seen == [[3, 4], [5, 6, 7]]
+    assert score == 2.5
+
+
 def test_model_cv_passes_group_labels_to_sklearn(monkeypatch):
     from sklearn.model_selection import GroupKFold
     import MLProj.base_model as base_model

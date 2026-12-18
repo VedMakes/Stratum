@@ -1049,16 +1049,20 @@ class BaseModel(ABC):
         import cupy as cp
 
         n_rows = len(X)
-        if cv_splits > n_rows:
-            raise ValueError("cv_splits cannot exceed the number of training rows.")
-
-        indices = cp.random.RandomState(42).permutation(n_rows)
-        folds = cp.array_split(indices, cv_splits)
-
         scores = []
-        for fold_idx, val_idx in enumerate(folds):
-            train_parts = [fold for idx, fold in enumerate(folds) if idx != fold_idx]
-            train_idx = cp.concatenate(train_parts)
+        if hasattr(cv_splits, "split"):
+            folds = cv_splits.split(X, y, self.cv_groups)
+        else:
+            if cv_splits > n_rows:
+                raise ValueError("cv_splits cannot exceed the number of training rows.")
+            indices = cp.random.RandomState(42).permutation(n_rows)
+            fold_parts = cp.array_split(indices, cv_splits)
+            folds = (
+                (cp.concatenate([fold for idx, fold in enumerate(fold_parts) if idx != fold_idx]), val_idx)
+                for fold_idx, val_idx in enumerate(fold_parts)
+            )
+
+        for train_idx, val_idx in folds:
             model = self._build_model(params, use_cuda=True)
             X_train, y_train = X.iloc[train_idx], y.iloc[train_idx]
             X_val, y_val = X.iloc[val_idx], y.iloc[val_idx]

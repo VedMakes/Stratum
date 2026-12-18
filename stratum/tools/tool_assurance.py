@@ -164,6 +164,39 @@ def run_assurance_plan(file: str, sid: str, spec: dict) -> dict:
     missing_features = sorted(set(spec.get("feature_availability", {})) - set(df.columns))
     if missing_features:
         return {"error": f"ExperimentSpec features are absent from the CSV: {missing_features}"}
+    validation_plan = spec.get("validation_plan") if isinstance(spec, dict) else None
+    if validation_plan is not None:
+        if not isinstance(validation_plan, dict):
+            return {"error": "Invalid experiment specification: validation_plan must be an object when supplied"}
+        time_column = validation_plan.get("time_column")
+        if not isinstance(time_column, str) or time_column not in df.columns:
+            return {
+                "error": (
+                    "Invalid experiment specification: validation_plan.time_column "
+                    f"'{time_column}' is absent from the CSV."
+                )
+            }
+        if time_column == target:
+            return {"error": "Invalid experiment specification: validation_plan.time_column cannot be the target."}
+        split_policy = spec.get("split_policy", {})
+        outer_strategy = (
+            split_policy.get("strategy", split_policy.get("mode"))
+            if isinstance(split_policy, dict) else None
+        )
+        if outer_strategy not in {"temporal", "predefined"}:
+            return {
+                "error": (
+                    "Invalid experiment specification: time_series validation_plan requires "
+                    "a temporal or predefined chronological outer split."
+                )
+            }
+        if outer_strategy == "predefined" and time_column == split_policy.get("split_col"):
+            return {
+                "error": (
+                    "Invalid experiment specification: validation_plan.time_column cannot "
+                    "be the predefined split column because that column is removed before training."
+                )
+            }
     try:
         normalized = dict(spec)
         normalized.update({"sid": sid, "dataset_fingerprint": file_sha256(resolved_file)})
@@ -233,7 +266,7 @@ def run_assurance_assess(
     from .tool_contamination import run_contamination
     from .tool_label_quality import run_label_quality
     from .tool_leakage_deep import run_leakage_deep
-    from .tool_train import _load_saved_split
+    from .tool_train import _load_saved_split, _ordered_time_values
 
     source = Path(file).expanduser().resolve()
     df, error = load_csv(str(source))
@@ -413,6 +446,42 @@ def run_assurance_assess(
         "data_contract": contract_result,
         "pandera_data_contract": pandera_result,
     }
+    validation_plan = spec.get("validation_plan")
+    if validation_plan is not None:
+        time_column = validation_plan["time_column"]
+        try:
+            train_times = _ordered_time_values(train[time_column], time_column)
+            test_times = _ordered_time_values(test[time_column], time_column)
+            train_latest = train_times.max()
+            test_earliest = test_times.min()
+            chronological = train_latest < test_earliest
+            protocol_result = {
+                "status": "pass" if chronological else "failed",
+                "time_column": time_column,
+                "train_latest": str(train_latest),
+                "test_earliest": str(test_earliest),
+                "train_unique_periods": int(train_times.nunique()),
+                "test_unique_periods": int(test_times.nunique()),
+                "requires_strict_order": True,
+            }
+        except (KeyError, TypeError, ValueError) as exc:
+            chronological = False
+            protocol_result = {
+                "status": "failed", "time_column": time_column,
+                "reason": f"{type(exc).__name__}: {exc}",
+                "requires_strict_order": True,
+            }
+        checks["temporal_validation_protocol"] = protocol_result
+        if not chronological:
+            issues.append({
+                "check": "temporal_validation_protocol", "severity": "high",
+                "type": "temporal_outer_split_invalid",
+                "message": (
+                    "The saved outer split is not a valid strict chronological evaluation "
+                    "for the declared time_series validation plan."
+                ),
+                "details": protocol_result,
+            })
     for item in contract_result["issues"]:
         issues.append({
             "check": "data_contract", "severity": "high" if item["severity"] == "blocker" else "medium",

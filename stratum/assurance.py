@@ -34,6 +34,7 @@ class ExperimentSpec:
     primary_metric: str
     metric_direction: str
     schema_version: int = 1
+    validation_plan: dict[str, Any] | None = None
 
     def validate(self) -> None:
         _positive_version(self.schema_version)
@@ -64,6 +65,41 @@ class ExperimentSpec:
             )
         if not isinstance(self.feature_availability, dict) or not isinstance(self.split_policy, dict):
             raise ValueError("feature_availability and split_policy must be objects")
+        if self.validation_plan is not None:
+            if not isinstance(self.validation_plan, dict):
+                raise ValueError("validation_plan must be an object when supplied")
+            allowed_validation_fields = {
+                "strategy", "time_column", "n_splits", "gap_periods", "rationale",
+            }
+            unknown_validation_fields = set(self.validation_plan) - allowed_validation_fields
+            if unknown_validation_fields:
+                raise ValueError(
+                    f"Unknown validation_plan fields: {sorted(unknown_validation_fields)}"
+                )
+            if self.validation_plan.get("strategy") != "time_series":
+                raise ValueError("validation_plan.strategy must be time_series")
+            for field_name in ("time_column", "rationale"):
+                value = self.validation_plan.get(field_name)
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"validation_plan.{field_name} must be a non-empty string")
+            time_column = self.validation_plan["time_column"]
+            if time_column == self.target_column:
+                raise ValueError("validation_plan.time_column cannot be the target column")
+            outer_strategy = self.split_policy.get("strategy", self.split_policy.get("mode"))
+            if outer_strategy not in {"temporal", "predefined"}:
+                raise ValueError(
+                    "time_series validation_plan requires a temporal or predefined outer split"
+                )
+            if outer_strategy == "predefined" and time_column == self.split_policy.get("split_col"):
+                raise ValueError(
+                    "validation_plan.time_column cannot be the predefined split column"
+                )
+            n_splits = self.validation_plan.get("n_splits")
+            if not isinstance(n_splits, int) or isinstance(n_splits, bool) or n_splits < 2:
+                raise ValueError("validation_plan.n_splits must be an integer of at least 2")
+            gap_periods = self.validation_plan.get("gap_periods", 0)
+            if not isinstance(gap_periods, int) or isinstance(gap_periods, bool) or gap_periods < 0:
+                raise ValueError("validation_plan.gap_periods must be a non-negative integer")
         for feature, state in self.feature_availability.items():
             if not isinstance(feature, str) or not isinstance(state, dict) or state.get("state") not in {
                 "confirmed", "rejected", "unknown",
@@ -76,7 +112,7 @@ class ExperimentSpec:
         unknown = set(payload) - names
         if unknown:
             raise ValueError(f"Unknown ExperimentSpec fields: {sorted(unknown)}")
-        required = names - {"schema_version"}
+        required = names - {"schema_version", "validation_plan"}
         missing = required - set(payload)
         if missing:
             raise ValueError(f"Missing ExperimentSpec fields: {sorted(missing)}")
