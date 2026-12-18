@@ -309,6 +309,64 @@ def test_predefined_stability_requires_validation_not_resplitting(tmp_path):
     assert "predefined partition" in result["error"]
 
 
+def test_predefined_temporal_plan_stability_uses_saved_training_rows_only(tmp_path, monkeypatch):
+    from stratum.tools import tool_stability
+    from stratum.data.splitter import run_split
+
+    periods = np.repeat(np.arange(40), 2)
+    frame = pd.DataFrame({
+        "score": np.tile([0.0, 1.0], 40),
+        "when": pd.to_datetime("2025-01-01") + pd.to_timedelta(periods, unit="D"),
+        "partition": np.where(periods < 30, "train", "test"),
+        "target": np.tile([0, 1], 40),
+    }).sample(frac=1, random_state=31)
+    data = tmp_path / "predefined_temporal.csv"
+    frame.to_csv(data, index=False)
+    sid = create_session(str(data), "target")
+    split = run_split(
+        str(data), "target", mode="predefined", split_col="partition", sid=sid,
+    )
+    model_id = _save_classifier(tmp_path, sid)
+    manifest = get_artifacts(sid, "split_manifest")[-1]["metadata"]
+    plan = {
+        "strategy": "time_series", "time_column": "when", "n_splits": 3,
+        "gap_periods": 1, "rationale": "Forward evaluation within training data",
+    }
+    save_run(sid, model_id, Result(), {"accuracy": .9}, metadata={
+        "model_name": "logistic_regression", "task": "classification",
+        "feature_names": ["score"], "target_col": "target",
+        "artifact_path": str(tmp_path / f"{model_id}.joblib"),
+        "provenance": _provenance(tmp_path / f"{model_id}.joblib"),
+        "split_metadata": manifest,
+        "training_policy": {"validation_plan": plan},
+    })
+    real_score = tool_stability.cross_val_score
+    observed = {}
+
+    def checked_score(estimator, X, y, *, cv, groups, **kwargs):
+        folds = list(cv.split(X, y, groups))
+        observed["rows"] = len(X)
+        observed["folds"] = len(folds)
+        for train_indices, test_indices in folds:
+            train_times = cv._ordered_times.iloc[train_indices]
+            test_times = cv._ordered_times.iloc[test_indices]
+            assert train_times.max() < test_times.min()
+            assert not set(train_times).intersection(test_times)
+        return real_score(estimator, X, y, cv=cv, groups=groups, **kwargs)
+
+    monkeypatch.setattr(tool_stability, "cross_val_score", checked_score)
+    result = run_stability(model_id, str(data), sid=sid, repeats=4)
+
+    assert "error" not in result, result
+    assert split["train_rows"] == observed["rows"] == 60
+    assert observed["folds"] == result["folds"] == 3
+    assert result["repeats"] == 1
+    assert result["protocol"]["method"] == "time_series_grouped_by_timestamp"
+    assert result["protocol"]["gap_periods"] == 1
+    assert result["protocol"]["validation_plan"] == plan
+    assert any("outer test partition is untouched" in warning for warning in result["warnings"])
+
+
 def test_report_includes_latest_diagnostics(tmp_path):
     sid = create_session(str(tmp_path / "train.csv"), "target")
     model_id = _save_classifier(tmp_path, sid)

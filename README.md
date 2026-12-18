@@ -379,6 +379,9 @@ coordination, not a distributed database or high-availability deployment.
    predefined, and assessment blocks it unless every training time precedes
    every test time. Missing, invalid, or insufficient
    time values stop training rather than silently switching to random CV.
+   For a run with this plan, `stratum_stability` uses the saved walk-forward
+   plan on the saved training partition only; the outer test set remains
+   untouched.
    predefined splits reject exact row-value overlap across partitions. Training
    compares against a majority-prior classifier or mean-prediction regressor on
    the same holdout, and returns per-class scores, probability metrics when

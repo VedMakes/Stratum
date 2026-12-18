@@ -28,7 +28,7 @@ def run_stability(
     file: str,
     target: str | None = None,
     sid: str | None = None,
-    folds: int = 5,
+    folds: int | None = None,
     metric: str | None = None,
     repeats: int = 5,
     seed: int = 42,
@@ -39,8 +39,6 @@ def run_stability(
     df, X, y, error = load_labeled_frame(file, run, target)
     if error:
         return error
-    if folds < 2:
-        return {"error": "folds must be at least 2"}
     if not 1 <= repeats <= 20:
         return {"error": "repeats must be between 1 and 20"}
     if not isinstance(seed, int):
@@ -49,15 +47,57 @@ def run_stability(
     split_metadata = run.get("split_metadata") or {}
     strategy = split_metadata.get("strategy", "stratified")
     parameters = split_metadata.get("parameters") or {}
+    validation_plan = (run.get("training_policy") or {}).get("validation_plan")
+    planned_temporal = validation_plan is not None
+    if folds is None:
+        folds = int(validation_plan["n_splits"]) if planned_temporal else 5
+    if not isinstance(folds, int) or isinstance(folds, bool) or folds < 2:
+        return {"error": "folds must be an integer of at least 2"}
     warnings = list(run.get("integrity_warnings", []))
     groups = None
     temporal_gap = 0
+    temporal_time_col = None
+    grouped_time_splitter = None
 
-    if strategy == "predefined":
+    if strategy == "predefined" and not planned_temporal:
         return {
             "error": "Repeated CV cannot preserve a predefined partition. Use stratum_validate on its designated test data."
         }
-    if strategy == "group":
+    if planned_temporal:
+        if validation_plan.get("strategy") != "time_series":
+            return {"error": "Saved validation_plan has an unsupported strategy."}
+        split_id = split_metadata.get("split_id")
+        if not split_id:
+            return {"error": "Temporal stability requires the saved split ID."}
+        from .tool_train import _TimestampGroupedTimeSeriesSplit, _load_saved_split, _ordered_time_values
+
+        train_df, _, _, split_error = _load_saved_split(
+            file, target or run.get("target_col"), run["sid"], split_id
+        )
+        if split_error:
+            return split_error
+        temporal_time_col = validation_plan.get("time_column")
+        if not temporal_time_col or temporal_time_col not in train_df.columns:
+            return {"error": "The saved temporal validation column is absent from the training split."}
+        try:
+            ordered_times = _ordered_time_values(train_df[temporal_time_col], temporal_time_col)
+            order = np.argsort(ordered_times.to_numpy(), kind="stable")
+            ordered_times = ordered_times.iloc[order].reset_index(drop=True)
+            temporal_gap = validation_plan.get("gap_periods", 0)
+            df = train_df.iloc[order].reset_index(drop=True)
+            X = df[list(run.get("feature_names") or [])].copy()
+            y = df[target or run.get("target_col")].reset_index(drop=True)
+            grouped_time_splitter = _TimestampGroupedTimeSeriesSplit(
+                ordered_times, n_splits=folds, gap_periods=temporal_gap,
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            return {"error": f"Unable to honor the saved temporal validation plan: {type(exc).__name__}: {exc}"}
+        if repeats > 1:
+            warnings.append("Temporal backtesting uses one ordered walk-forward schedule; repeats are not applicable.")
+        warnings.append("Temporal stability uses only the saved training partition; the outer test partition is untouched.")
+        repeats = 1
+        method = "time_series_grouped_by_timestamp"
+    elif strategy == "group":
         group_col = parameters.get("group_col")
         if not group_col or group_col not in df:
             return {"error": "Group-aware stability requires the saved group column in the evaluation CSV."}
@@ -108,7 +148,7 @@ def run_stability(
             if folds > max_folds:
                 warnings.append(f"Reduced folds from {folds} to {max_folds} because of class support.")
                 folds = max_folds
-    if method == "time_series" and folds > len(X) - temporal_gap - 1:
+    if method in {"time_series", "time_series_grouped_by_timestamp"} and folds > len(X) - temporal_gap - 1:
         return {"error": "folds and temporal gap leave insufficient rows for ordered evaluation."}
 
     scorer = _scoring(run["task"], metric)
@@ -118,6 +158,8 @@ def run_stability(
         fingerprint_columns.append(parameters["group_col"])
     elif strategy == "temporal":
         fingerprint_columns.append(parameters["time_col"])
+    if temporal_time_col:
+        fingerprint_columns.append(temporal_time_col)
     fingerprint_columns = list(dict.fromkeys(fingerprint_columns))
     protocol = {
         "method": method,
@@ -126,12 +168,15 @@ def run_stability(
         "seed": seed,
         "metric": scorer,
         "split_strategy": strategy,
-        "time_col": parameters.get("time_col") if strategy == "temporal" else None,
-        "gap_rows": temporal_gap if strategy == "temporal" else None,
+        "time_col": temporal_time_col or (parameters.get("time_col") if strategy == "temporal" else None),
+        "gap_rows": temporal_gap if strategy == "temporal" and not planned_temporal else None,
+        "gap_periods": temporal_gap if planned_temporal else None,
         "group_col": parameters.get("group_col") if strategy == "group" else None,
         "source_sha256": file_sha256(file),
         "data_fingerprint": frame_fingerprint(df[fingerprint_columns]),
     }
+    if planned_temporal:
+        protocol["validation_plan"] = dict(validation_plan)
 
     scores_by_repeat = []
     try:
@@ -144,6 +189,8 @@ def run_stability(
                 cv = RepeatedKFold(n_splits=folds, n_repeats=1, random_state=seed + repeat)
             elif method == "repeated_group_kfold":
                 cv = GroupKFold(n_splits=folds, shuffle=True, random_state=seed + repeat)
+            elif method == "time_series_grouped_by_timestamp":
+                cv = grouped_time_splitter
             else:
                 cv = TimeSeriesSplit(n_splits=folds, gap=temporal_gap)
             scores = cross_val_score(
