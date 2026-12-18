@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from MLProj import train
 
@@ -24,6 +25,10 @@ def test_core_pipeline_owns_imputation_encoding_and_scaling():
     assert len(result.predict(X)) == len(X)
     assert result.get_pipeline_spec()["steps"][0]["class"] == "DataFrameImputer"
     assert result.get_feature_importance(X, y)
+    metrics = result.evaluate(X, y)
+    assert set(metrics["per_class"]) == {"0", "1"}
+    assert "pr_auc" in metrics
+    assert "brier_score" in metrics
 
 
 def test_core_policy_rejects_unsupported_model_task():
@@ -37,7 +42,33 @@ def test_core_policy_rejects_unsupported_model_task():
         raise AssertionError("unsupported model/task pair was accepted")
 
 
+def test_logistic_regression_search_does_not_tune_console_verbosity():
+    from MLProj.statistical.logreg import LogRegModel
+
+    model = LogRegModel(mode="Classifier")
+
+    assert "verbose" not in model.param_search_space
+
+
+def test_balanced_accuracy_is_used_by_core_cross_validation():
+    rng = np.random.default_rng(42)
+    X = pd.DataFrame({"signal": rng.normal(size=100), "noise": rng.normal(size=100)})
+    y = pd.Series([0] * 80 + [1] * 20)
+    order = rng.permutation(len(y))
+
+    result = train(
+        "classification", "logistic_regression", X.iloc[order], y.iloc[order],
+        tune=True, n_trials=1, timeout=30, crossval=True,
+        metric="balanced_accuracy",
+    )
+
+    assert result.model._score_spec.name == "balanced_accuracy"
+    assert result.model._score_spec.cv_scorer == "balanced_accuracy"
+    assert np.isfinite(result.study.best_value)
+
+
 def test_catboost_uses_core_encoder_for_categorical_data():
+    pytest.importorskip("catboost")
     X = pd.DataFrame({
         "amount": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
         "segment": ["a", "b", None, "a", "b", "a"],
@@ -53,3 +84,134 @@ def test_catboost_uses_core_encoder_for_categorical_data():
     )
     assert [name for name, _ in result.estimator.steps][:2] == ["imputer", "encoder"]
     assert len(result.predict(X)) == len(X)
+
+
+def test_train_routes_custom_cv_splitter_and_groups(monkeypatch):
+    from sklearn.model_selection import GroupKFold
+    import MLProj.api as api
+
+    class Wrapper:
+        def __init__(self):
+            self.opt_crossval = False
+
+        def optimize(self, X, y, **kwargs):
+            self.optimized = True
+
+        def get_best_model(self):
+            return object()
+
+        def get_best_params(self):
+            return {}
+
+        def get_study(self):
+            return None
+
+        def feature_names(self):
+            return []
+
+    wrapper = Wrapper()
+    def build_model(*args, **kwargs):
+        wrapper.opt_crossval = kwargs["crossval"]
+        return wrapper
+
+    monkeypatch.setattr(api, "create_model", build_model)
+    groups = np.repeat(np.arange(4), 3)
+    splitter = GroupKFold(n_splits=4)
+
+    result = api.train(
+        "classification", "logistic_regression", pd.DataFrame({"x": range(12)}),
+        pd.Series([0, 1] * 6), tune=True, n_trials=1, cv_splitter=splitter,
+        cv_groups=groups, crossval=False,
+    )
+
+    assert wrapper.opt_crossval is True
+    assert wrapper.cv is splitter
+    assert np.array_equal(wrapper.cv_groups, groups)
+    assert result.metadata["crossval"] is True
+
+
+def test_model_cv_passes_group_labels_to_sklearn(monkeypatch):
+    from sklearn.model_selection import GroupKFold
+    import MLProj.base_model as base_model
+    from MLProj.statistical.logreg import LogRegModel
+
+    groups = np.repeat(np.arange(4), 3)
+    splitter = GroupKFold(n_splits=4)
+    wrapper = LogRegModel(mode="Classifier", crossval=True)
+    wrapper.cv = splitter
+    wrapper.cv_groups = groups
+    wrapper.set_loss_function("accuracy")
+    observed = {}
+
+    def score(model, X, y, **kwargs):
+        observed.update(kwargs)
+        return np.array([0.5])
+
+    monkeypatch.setattr(base_model, "cross_val_score", score)
+    X = pd.DataFrame({"x": range(12)})
+    y = pd.Series([0, 1] * 6)
+
+    assert wrapper._cpu_cross_val_score(X, y, {}, splitter) == 0.5
+    assert observed["cv"] is splitter
+    assert np.array_equal(observed["groups"], groups)
+
+
+def test_smote_resamples_only_each_cv_training_fold(monkeypatch):
+    pytest.importorskip("imblearn.over_sampling")
+    from sklearn.base import BaseEstimator
+    from sklearn.model_selection import StratifiedKFold
+    import imblearn.over_sampling
+    from MLProj.statistical.logreg import LogRegModel
+
+    observed_rows = []
+
+    class RecordingSampler(BaseEstimator):
+        def __init__(self, random_state=None):
+            self.random_state = random_state
+
+        def fit_resample(self, X, y):
+            observed_rows.append(X.iloc[:, 0].astype(int).tolist())
+            return X, y
+
+    monkeypatch.setattr(imblearn.over_sampling, "SMOTE", RecordingSampler)
+    X = pd.DataFrame({"row_id": range(30), "signal": np.arange(30) % 3})
+    y = pd.Series([0] * 24 + [1] * 6)
+    wrapper = LogRegModel(mode="Classifier", crossval=True, use_smote=True)
+    X_prepared, y_prepared = wrapper._prepare_training_data(X, y)
+    wrapper.set_loss_function("accuracy")
+    wrapper.n_jobs = 1
+
+    assert len(X_prepared) == len(X)
+    assert len(y_prepared) == len(y)
+    wrapper._cpu_cross_val_score(X_prepared, y_prepared, {}, 3)
+
+    expected_training_rows = [
+        set(X.iloc[train_idx]["row_id"])
+        for train_idx, _ in StratifiedKFold(
+            n_splits=3, shuffle=True, random_state=42
+        ).split(X, y)
+    ]
+    assert len(observed_rows) == 3
+    assert all(len(rows) == 20 for rows in observed_rows)
+    assert [set(rows) for rows in observed_rows] == expected_training_rows
+
+
+def test_smote_pipeline_fits_and_predicts_with_categorical_features():
+    pytest.importorskip("imblearn.over_sampling")
+    X = pd.DataFrame({
+        "amount": np.arange(40, dtype=float),
+        "segment": ["a", "b"] * 20,
+    })
+    y = pd.Series([0] * 32 + [1] * 8)
+
+    result = train(
+        "classification", "logistic_regression", X, y, tune=False,
+        use_smote=True, params={"max_iter": 200},
+    )
+
+    assert [name for name, _ in result.estimator.steps] == [
+        "imputer", "encoder", "smote", "scaler", "model",
+    ]
+    assert len(result.predict(X)) == len(X)
+    importance = result.get_feature_importance(X, y)
+    assert {item["name"] for item in importance} == {"amount", "segment_b"}

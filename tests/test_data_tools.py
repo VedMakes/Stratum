@@ -1,9 +1,11 @@
 import numpy as np
 import pandas as pd
 
-from stratum.data.drift import compute_psi, run_drift
+from stratum.data.drift import compute_psi, run_drift, run_drift_profile
 from stratum.data.profiler import run_profile
 from stratum.data.splitter import run_split
+from stratum.provenance import build_drift_reference
+from stratum.session import get_artifacts
 
 
 def test_profile(binary_csv):
@@ -44,6 +46,110 @@ def test_split_modes(binary_csv, tmp_path):
     train = pd.read_csv(temporal["train_path"])
     test = pd.read_csv(temporal["test_path"])
     assert pd.to_datetime(test["when"]).min() >= pd.to_datetime(train["when"]).max()
+    assert temporal["split_id"]
+
+
+def test_group_split_keeps_groups_disjoint_and_persists_manifest(tmp_path):
+    df = pd.DataFrame({
+        "entity": [f"g{i}" for i in range(12) for _ in range(5)],
+        "feature": range(60),
+        "target": [0, 1, 0, 1, 0] * 12,
+    })
+    path = tmp_path / "groups.csv"
+    df.to_csv(path, index=False)
+
+    result = run_split(str(path), "target", mode="group", group_col="entity", seed=7)
+
+    train, test = pd.read_csv(result["train_path"]), pd.read_csv(result["test_path"])
+    assert set(train["entity"]).isdisjoint(test["entity"])
+    assert result["excluded_feature"] == "entity"
+    manifest = next(
+        artifact for artifact in get_artifacts(result["sid"], "split_manifest")
+        if artifact["metadata"]["split_id"] == result["split_id"]
+    )
+    assert manifest["metadata"]["parameters"]["seed"] == 7
+    assert manifest["metadata"]["train_row_fingerprint"]
+    assert manifest["metadata"]["manifest_version"] == 1
+    assert manifest["metadata"]["artifact_schema_version"] == 1
+
+
+def test_predefined_split_uses_and_removes_assignment_column(tmp_path):
+    df = pd.DataFrame({
+        "feature": range(10),
+        "partition": ["train"] * 7 + ["test"] * 3,
+        "target": [0, 1] * 5,
+    })
+    path = tmp_path / "predefined.csv"
+    df.to_csv(path, index=False)
+
+    result = run_split(
+        str(path), "target", mode="predefined", split_col="partition", test_size=1.5
+    )
+
+    train, test = pd.read_csv(result["train_path"]), pd.read_csv(result["test_path"])
+    assert len(train) == 7 and len(test) == 3
+    assert "partition" not in train and "partition" not in test
+    assert result["parameters"]["train_value"] == "train"
+
+
+def test_predefined_split_rejects_duplicate_rows_across_partitions(tmp_path):
+    path = tmp_path / "overlap.csv"
+    pd.DataFrame({
+        "feature": [1, 1, 2, 3],
+        "partition": ["train", "test", "train", "test"],
+        "target": [0, 0, 1, 1],
+    }).to_csv(path, index=False)
+
+    result = run_split(str(path), "target", mode="predefined", split_col="partition")
+
+    assert result["error"] == "Predefined partitions contain 1 identical row value(s) across train and test."
+
+
+def test_repeated_splits_keep_prior_artifacts_usable(binary_csv):
+    from stratum.tools.tool_train import _load_saved_split
+
+    first = run_split(str(binary_csv), "target", mode="stratified", seed=1)
+    second = run_split(str(binary_csv), "target", mode="stratified", seed=2)
+
+    assert first["train_path"] != second["train_path"]
+    assert first["test_path"] != second["test_path"]
+    train_df, test_df, manifest, error = _load_saved_split(
+        str(binary_csv), "target", first["sid"], first["split_id"]
+    )
+    assert error is None
+    assert len(train_df) == manifest["train_rows"]
+    assert len(test_df) == manifest["test_rows"]
+
+
+def test_temporal_gap_rows_are_excluded_between_partitions(tmp_path):
+    df = pd.DataFrame({
+        "when": pd.date_range("2025-01-01", periods=20).astype(str),
+        "row_id": range(20),
+        "target": [0, 1] * 10,
+    })
+    path = tmp_path / "temporal_gap.csv"
+    df.to_csv(path, index=False)
+
+    result = run_split(str(path), "target", mode="temporal", time_col="when", gap_rows=2)
+
+    train, test = pd.read_csv(result["train_path"]), pd.read_csv(result["test_path"])
+    assert train["row_id"].max() == 13
+    assert test["row_id"].min() == 16
+    assert result["parameters"]["gap_rows"] == 2
+
+
+def test_temporal_split_warns_when_holdout_lacks_target_values(tmp_path):
+    df = pd.DataFrame({
+        "when": pd.date_range("2025-01-01", periods=20).astype(str),
+        "feature": range(20),
+        "target": [0] * 10 + [1] * 10,
+    })
+    path = tmp_path / "temporal_missing_class.csv"
+    df.to_csv(path, index=False)
+
+    result = run_split(str(path), "target", mode="temporal", time_col="when")
+
+    assert "Test split is missing target value(s): ['0']." in result["warnings"]
 
 
 def test_stratified_split_warns_on_disguised_datetime(binary_csv, tmp_path):
@@ -155,4 +261,60 @@ def test_drift_warns_on_dataset_size_disparity(tmp_path):
     result = run_drift(str(ref_path), str(cur_path), target="target")
     assert result["warnings"]
     assert "Dataset sizes differ significantly" in result["warnings"][0]
-    assert result["note"] == "Target column excluded. Label shift detection requires separate analysis."
+    assert "label shift" in result["note"]
+
+
+def test_drift_exposes_thresholds_actions_and_persists_monitor_result(tmp_path):
+    reference = pd.DataFrame({"x": range(100)})
+    current = pd.DataFrame({"x": range(100, 200)})
+    ref_path, cur_path = tmp_path / "ref.csv", tmp_path / "cur.csv"
+    reference.to_csv(ref_path, index=False)
+    current.to_csv(cur_path, index=False)
+
+    result = run_drift(
+        str(ref_path), str(cur_path), psi_mild_threshold=.05,
+        psi_significant_threshold=.1, psi_high_threshold=.2,
+    )
+
+    assert result["thresholds"]["psi_significant"] == .1
+    assert result["actionable_findings"][0]["column"] == "x"
+    assert result["actionable_findings"][0]["severity"] == "critical"
+    assert result["artifact_id"]
+    artifact = get_artifacts(result["sid"], "drift_monitoring")[-1]
+    assert artifact["metadata"]["psi_max"] == result["psi_max"]
+
+
+def test_training_profile_drift_finds_unseen_categories_and_missing_features(tmp_path):
+    from stratum.session import create_session
+
+    reference = pd.DataFrame({"segment": ["a"] * 50 + ["b"] * 50, "age": range(100)})
+    profile = {
+        "rows": len(reference),
+        "features": build_drift_reference(reference, ["segment", "age"]),
+    }
+    current = pd.DataFrame({"segment": ["new"] * 100})
+    path = tmp_path / "current_profile.csv"
+    current.to_csv(path, index=False)
+    sid = create_session(str(path), "target")
+
+    result = run_drift_profile(profile, str(path), sid=sid, model_id="profiled-model")
+
+    assert result["reference_kind"] == "training_time_feature_summary"
+    assert result["columns"][0]["psi"] > .5
+    assert any("not seen" in warning for warning in result["warnings"])
+    assert result["columns"][1]["missing_feature"] is True
+    assert result["overall_verdict"] == "significant_drift"
+    assert get_artifacts(sid, "drift_monitoring")[-1]["model_id"] == "profiled-model"
+
+
+def test_drift_rejects_incoherent_thresholds(tmp_path):
+    ref_path, cur_path = tmp_path / "ref.csv", tmp_path / "cur.csv"
+    pd.DataFrame({"x": [1, 2]}).to_csv(ref_path, index=False)
+    pd.DataFrame({"x": [2, 3]}).to_csv(cur_path, index=False)
+
+    result = run_drift(
+        str(ref_path), str(cur_path), psi_mild_threshold=.2,
+        psi_significant_threshold=.1,
+    )
+
+    assert "must satisfy" in result["error"]

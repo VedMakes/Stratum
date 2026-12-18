@@ -31,12 +31,20 @@ def run_label_quality(
 
     feature_cols = [col for col in df.columns if col != target]
     if feature_cols:
-        conflicts = int((df.groupby(feature_cols, dropna=False)[target].nunique(dropna=True) > 1).sum())
-        if conflicts:
+        grouped = df.groupby(feature_cols, dropna=False, sort=False)[target]
+        conflicting_groups = grouped.nunique(dropna=True)
+        conflicting_groups = conflicting_groups[conflicting_groups > 1]
+        if not conflicting_groups.empty:
             issues.append({
                 "issue_type": "conflicting_labels_for_duplicate_features",
-                "severity": "high",
-                "count": conflicts,
+                "severity": "medium",
+                "count": int(len(conflicting_groups)),
+                "affected_rows": int(grouped.size().reindex(conflicting_groups.index).sum()),
+                "reasoning": (
+                    "Identical observed feature values map to multiple labels. This can be "
+                    "normal outcome uncertainty; review row identity and label provenance "
+                    "before treating it as a data error."
+                ),
             })
 
     if task in {"binary", "multiclass"}:

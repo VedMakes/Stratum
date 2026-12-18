@@ -36,3 +36,18 @@ def test_audit_detects_string_datetime_column(tmp_path):
     result = run_audit(str(path), "target")
     assert any(f["flag_type"] == "temporal" and f["column"] == "event" for f in result["flags"])
     assert result["dataset_stats"]["datetime_columns"] == ["event"]
+
+
+def test_no_audit_findings_do_not_claim_dataset_readiness(tmp_path, monkeypatch):
+    import stratum.tools.tool_audit as tool_audit
+
+    path = tmp_path / "clean.csv"
+    pd.DataFrame({"feature": [1, 2, 3, 4], "target": [0, 1, 0, 1]}).to_csv(path, index=False)
+    monkeypatch.setattr(tool_audit, "inspect_dataframe", lambda df, target: ([], {"rows": len(df)}))
+
+    result = tool_audit.run_audit(str(path), "target")
+
+    assert result["flags"] == []
+    assert result["summary"] == (
+        "No configured audit findings detected. This does not establish experiment validity or data suitability."
+    )

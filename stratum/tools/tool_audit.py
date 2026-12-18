@@ -19,6 +19,6 @@ def run_audit(file: str, target: str, sid: str | None = None) -> dict:
     summary = (
         f"Found {len(flags)} potential data-quality issue(s), including {high} high-confidence item(s). "
         "Review leakage and temporal flags before training."
-        if flags else "No configured data-quality risks were detected. The dataset is ready for baseline training."
+        if flags else "No configured audit findings detected. This does not establish experiment validity or data suitability."
     )
     return {"sid": sid, "flags": flags, "summary": summary, "dataset_stats": stats}

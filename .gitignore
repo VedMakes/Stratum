@@ -38,6 +38,13 @@ ENV/
 *.pem
 .agents
 .codex
+Stratum_Engineering_Roadmap_Agent_Guideline.docx
+Stratum_Companion_Development_Plan.md
+Stratum_Product_Assurance_Strategy_and_Integration_First_Coding_Agent_Playbook_v3.docx
+Stratum_M6_Baseline_Local.md
+*.md
+*.docx
+*.pdf
 
 # IDE and editor state
 .idea/
@@ -56,7 +63,7 @@ desktop.ini
 *.ipynb_checkpoints/
 
 # Data, model artifacts, and experiment output
-data/
+/data/
 datasets/
 artifacts/
 outputs/
@@ -79,6 +86,7 @@ checkpoints/
 
 # Large tabular/intermediate files
 *.csv
+!/examples/churn.csv
 *.tsv
 *.parquet
 *.feather

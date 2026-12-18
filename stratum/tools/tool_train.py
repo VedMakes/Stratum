@@ -1,17 +1,44 @@
 from __future__ import annotations
 
 import uuid
+import time
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import train_test_split
+from sklearn.dummy import DummyClassifier, DummyRegressor
+from sklearn.model_selection import GroupKFold, TimeSeriesSplit, train_test_split
 from sklearn.tree import DecisionTreeClassifier, export_text
 
 from ..common import load_csv, stratum_home
 from ..core import core_policy, core_train
 from ..data.contracts import build_data_contract
-from ..session import ensure_session, save_artifact, save_run
+from ..data.splitter import file_sha256, frame_fingerprint, rowset_fingerprint
+from ..integrations.mlflow_tracking import MLflowTrackingProvider
+from ..assurance_runtime import assessment_runtime_mismatches
+from .eval_common import (
+    calibration_bins,
+    evaluation_warnings,
+    evaluate_predictions,
+    inference_timing,
+    residual_summary,
+)
+from ..session import (
+    ensure_session,
+    finalize_evaluation_use,
+    get_artifacts,
+    get_assurance_records,
+    get_decisions,
+    get_experiment_specs,
+    get_session_by_file,
+    get_workflow_blockers,
+    invalidate_assessments,
+    save_artifact,
+    save_evaluation_use,
+    save_run,
+)
+from ..provenance import artifact_record, build_run_provenance
+from ..assurance import ASSURANCE_POLICY_VERSION, EvaluationUse
 
 
 def _error_summary(result, X_test: pd.DataFrame, y_test: pd.Series, task: str) -> str:
@@ -37,29 +64,430 @@ def _error_summary(result, X_test: pd.DataFrame, y_test: pd.Series, task: str) -
     return "Shallow error-segment tree (1 means high error):\n" + text
 
 
+def _find_split_manifest(sid: str, split_id: str) -> dict | None:
+    for artifact in get_artifacts(sid, kind="split_manifest"):
+        manifest = artifact.get("metadata") or {}
+        if manifest.get("split_id") == split_id:
+            return manifest
+    return None
+
+
+def _join_check_lineage(sid: str, dataset_sha256: str) -> list[dict]:
+    checks = []
+    for artifact in get_artifacts(sid, kind="join_check"):
+        metadata = artifact.get("metadata") or {}
+        binding = metadata.get("output_binding") or {}
+        if binding.get("output_sha256") != dataset_sha256:
+            continue
+
+        source_states = []
+        for side in ("left", "right"):
+            path = metadata.get(f"{side}_file")
+            expected_sha256 = metadata.get(f"{side}_sha256")
+            if not path or not expected_sha256:
+                state = "not_recorded"
+            else:
+                try:
+                    state = "unchanged" if file_sha256(path) == expected_sha256 else "changed"
+                except OSError:
+                    state = "unavailable"
+            source_states.append({"side": side, "path": path, "state": state})
+
+        checks.append({
+            "artifact_id": artifact["artifact_id"],
+            "output_binding": binding,
+            "verdict": metadata.get("verdict"),
+            "issues": metadata.get("issues", []),
+            "source_states": source_states,
+        })
+    return checks
+
+
+def _repository_lineage(sid: str, dataset_sha256: str) -> list[dict]:
+    snapshots = []
+    for artifact in get_artifacts(sid, kind="repository_lineage"):
+        metadata = artifact.get("metadata") or {}
+        if metadata.get("dataset_sha256") != dataset_sha256:
+            continue
+        snapshots.append({
+            "artifact_id": artifact["artifact_id"],
+            "captured_at": artifact["created_at"],
+            "git": metadata.get("git", {}),
+            "dvc": metadata.get("dvc", {}),
+        })
+    return snapshots
+
+
+def _load_saved_split(file: str, target: str, sid: str, split_id: str):
+    manifest = _find_split_manifest(sid, split_id)
+    if not manifest:
+        return None, None, None, {"error": f"Split '{split_id}' was not found in session '{sid}'."}
+    if manifest.get("target") != target:
+        return None, None, None, {"error": f"Split '{split_id}' was created for a different target."}
+    try:
+        if file_sha256(file) != manifest.get("source_sha256"):
+            return None, None, None, {"error": "Source CSV changed after the split was created; create a new split."}
+        train_path = manifest["train_path"]
+        test_path = manifest["test_path"]
+        if file_sha256(train_path) != manifest.get("train_sha256"):
+            return None, None, None, {"error": "Saved training split changed after creation; create a new split."}
+        if file_sha256(test_path) != manifest.get("test_sha256"):
+            return None, None, None, {"error": "Saved test split changed after creation; create a new split."}
+    except (KeyError, OSError) as exc:
+        return None, None, None, {"error": f"Saved split files are unavailable: {exc}"}
+
+    train_df, error = load_csv(train_path, target)
+    if error:
+        return None, None, None, {"error": f"Unable to load saved training split: {error['error']}"}
+    test_df, error = load_csv(test_path, target)
+    if error:
+        return None, None, None, {"error": f"Unable to load saved test split: {error['error']}"}
+    excluded_feature = manifest.get("excluded_feature")
+    train_features = [
+        col for col in train_df.columns if col != target and col != excluded_feature
+    ]
+    test_features = [
+        col for col in test_df.columns if col != target and col != excluded_feature
+    ]
+    if train_features != test_features:
+        return None, None, None, {"error": "Saved train and test splits have different feature schemas."}
+    if not train_features:
+        return None, None, None, {"error": "Saved split has no usable model features."}
+    if train_df[target].isna().any() or test_df[target].isna().any():
+        return None, None, None, {"error": "Training and test splits must not contain null target values."}
+    return train_df, test_df, manifest, None
+
+
+def _baseline_evaluation(
+    task: str,
+    y_train,
+    y_test,
+    model_metrics: dict,
+    selection_metric: str | None = None,
+    selection_direction: str | None = None,
+) -> dict:
+    dummy = DummyClassifier(strategy="prior") if task == "classification" else DummyRegressor(strategy="mean")
+    dummy.fit(np.zeros((len(y_train), 1)), np.asarray(y_train))
+    baseline_predictions = dummy.predict(np.zeros((len(y_test), 1)))
+    baseline_scores = dummy.predict_proba(np.zeros((len(y_test), 1))) if task == "classification" else None
+    baseline_metrics = evaluate_predictions(
+        task, y_test, baseline_predictions, baseline_scores,
+        class_labels=getattr(dummy, "classes_", None),
+    )
+    selected_metric = selection_metric or (
+        "f1_weighted" if task == "classification" else "rmse"
+    )
+    metric = {"f1": "f1_weighted"}.get(selected_metric, selected_metric)
+    direction = selection_direction or (
+        "maximize" if task == "classification" or metric == "r2" else "minimize"
+    )
+    if metric not in model_metrics or metric not in baseline_metrics:
+        comparison = {
+            "metric": metric,
+            "selection_metric": selected_metric,
+            "direction": direction,
+            "status": "not_assessed",
+            "reason": "The selected metric is unavailable for the model or baseline on this evaluation set.",
+        }
+        comparison_warning = (
+            f"Selected metric '{metric}' is unavailable for the model or baseline; "
+            "the baseline comparison is not assessed."
+        )
+    else:
+        model_score = float(model_metrics[metric])
+        baseline_score = float(baseline_metrics[metric])
+        raw_delta = model_score - baseline_score
+        improvement = raw_delta if direction == "maximize" else -raw_delta
+        comparison = {
+            "metric": metric,
+            "selection_metric": selected_metric,
+            "direction": direction,
+            "model_score": model_score,
+            "baseline_score": baseline_score,
+            "improvement": improvement,
+            "model_beats_baseline": improvement > 0,
+        }
+        comparison_warning = None
+
+    warnings = []
+    if comparison_warning:
+        warnings.append(comparison_warning)
+    if len(y_test) < 30:
+        warnings.append(
+            f"Holdout has only {len(y_test)} rows; evaluation metrics may have high uncertainty."
+        )
+    if task == "classification":
+        counts = pd.Series(y_test).value_counts()
+        if len(counts) < 2:
+            warnings.append("Holdout contains only one target class; class-separation metrics are unavailable.")
+        elif int(counts.min()) < 5:
+            warnings.append("At least one holdout class has fewer than 5 rows; per-class metrics are unstable.")
+        train_classes = set(pd.Series(y_train).dropna().unique())
+        test_classes = set(pd.Series(y_test).dropna().unique())
+        if train_classes - test_classes:
+            warnings.append("Holdout is missing target class(es) present in training.")
+        if test_classes - train_classes:
+            warnings.append("Holdout contains target class(es) absent from training; they cannot be learned.")
+        train_counts = pd.Series(y_train).value_counts()
+        if len(train_counts) > 1 and float(train_counts.min() / train_counts.max()) < .1:
+            warnings.append("Training classes are highly imbalanced; inspect per-class recall and PR-AUC.")
+
+    return {
+        "baseline": {
+            "name": "prior_dummy" if task == "classification" else "mean_dummy",
+            "metrics": baseline_metrics,
+        },
+        "comparison": comparison,
+        "warnings": warnings,
+    }
+
+
 def run_train(
-    file: str, target: str, model: str = "auto", task: str = "auto", sid: str | None = None
+    file: str,
+    target: str,
+    model: str = "auto",
+    task: str = "auto",
+    sid: str | None = None,
+    split_id: str | None = None,
+    experiment_id: str | None = None,
+    metric: str | None = None,
+    metric_direction: str | None = None,
 ) -> dict:
     df, error = load_csv(file, target)
     if error:
         return error
+    if split_id and not sid:
+        existing_session = get_session_by_file(file)
+        if not existing_session:
+            return {"error": "Pass the sid returned by stratum_split when training with split_id."}
+        sid = existing_session["sid"]
     sid, error = ensure_session(sid, file, target)
     if error:
         return error
+    experiment_specs = get_experiment_specs(sid)
+    current_fingerprint = file_sha256(file) if experiment_specs else None
+    invalidated_assessments = []
+    if experiment_specs and any(
+        item["dataset_fingerprint"] != current_fingerprint for item in experiment_specs
+    ):
+        invalidated_assessments = invalidate_assessments(
+            sid, trigger="source_fingerprint_changed",
+            reason="The source file no longer matches the fingerprint bound to an experiment specification.",
+            changed_data_fingerprint=current_fingerprint,
+        )
+    if experiment_specs:
+        policy_invalidations = invalidate_assessments(
+            sid, trigger="assurance_policy_updated",
+            reason=f"Assurance policy version changed to {ASSURANCE_POLICY_VERSION}.",
+            policy_version=ASSURANCE_POLICY_VERSION,
+        )
+        invalidated_assessments.extend(policy_invalidations)
+    blockers = get_workflow_blockers(sid)
+    if blockers:
+        return {
+            "error": "Training is blocked by unresolved domain decisions.",
+            "sid": sid,
+            "recommended_action": "ask_user",
+            "blocked_decisions": blockers,
+            "invalidated_assessments": [item["assessment_id"] for item in invalidated_assessments],
+        }
+    active_spec = None
+    active_assessment = None
+    if experiment_specs:
+        available_experiments = {item["experiment_id"] for item in experiment_specs}
+        if experiment_id is None:
+            if len(available_experiments) != 1:
+                return {"error": "Pass experiment_id because this session has multiple assurance experiments."}
+            experiment_id = next(iter(available_experiments))
+        matching_specs = [item for item in experiment_specs if item["experiment_id"] == experiment_id]
+        if not matching_specs:
+            return {"error": f"Experiment '{experiment_id}' was not found in this session."}
+        latest_spec = max(matching_specs, key=lambda item: item["version"])
+        records = get_assurance_records(sid)
+        assessments = [
+            item for item in records["assessments"]
+            if item["experiment_id"] == latest_spec["experiment_id"]
+            and item["spec_version"] == latest_spec["version"]
+        ]
+        current_assessment = assessments[-1] if assessments else None
+        if current_fingerprint != latest_spec["dataset_fingerprint"]:
+            return {
+                "error": "Training is blocked because the dataset differs from the active assurance specification.",
+                "sid": sid,
+                "recommended_action": "reassess_dataset",
+                "invalidated_assessments": [item["assessment_id"] for item in invalidated_assessments],
+            }
+        if current_assessment and current_assessment.get("status") == "ready_for_training":
+            provider_mismatches = assessment_runtime_mismatches(
+                records.get("provider_executions", []), current_assessment["assessment_id"]
+            )
+            if provider_mismatches:
+                invalidated = invalidate_assessments(
+                    sid,
+                    trigger="assessment_runtime_changed",
+                    reason=(
+                        "The assessment runtime differs from the environment recorded during assessment; "
+                        "rerun the assessment."
+                    ),
+                    experiment_id=latest_spec["experiment_id"],
+                    split_id=current_assessment.get("split_id"),
+                )
+                return {
+                    "error": "Training is blocked because the assessment runtime changed.",
+                    "sid": sid,
+                    "assessment_status": "stale",
+                    "recommended_action": "rerun_assurance_assessment",
+                    "assessment_runtime_changes": provider_mismatches,
+                    "invalidated_assessments": [item["assessment_id"] for item in invalidated],
+                }
+        if (
+            current_assessment is None
+            or current_assessment["status"] != "ready_for_training"
+            or not current_assessment.get("split_id")
+            or split_id != current_assessment["split_id"]
+        ):
+            return {
+                "error": "Training is blocked until a ready_for_training assurance assessment approves the exact split_id.",
+                "sid": sid,
+                "assessment_status": current_assessment["status"] if current_assessment else "not_assessed",
+                "required_split_id": current_assessment.get("split_id") if current_assessment else None,
+                "recommended_action": "complete_assurance_assessment",
+                "invalidated_assessments": [item["assessment_id"] for item in invalidated_assessments],
+            }
+        active_spec = latest_spec
+        active_assessment = current_assessment
+        if target != active_spec["target_column"]:
+            return {
+                "error": "Requested target conflicts with the active assurance specification.",
+                "expected_target": active_spec["target_column"],
+            }
+        if task != "auto" and task != active_spec["task"]:
+            return {
+                "error": "Requested task conflicts with the active assurance specification.",
+                "expected_task": active_spec["task"],
+            }
+        task = active_spec["task"]
+        if metric is not None and metric != active_spec["primary_metric"]:
+            return {
+                "error": "Requested metric conflicts with the active assurance specification.",
+                "expected_metric": active_spec["primary_metric"],
+            }
+        direction_aliases = {
+            "max": "maximize", "maximize": "maximize", "higher": "maximize",
+            "higher_is_better": "maximize", "min": "minimize", "minimize": "minimize",
+            "lower": "minimize", "lower_is_better": "minimize",
+        }
+        requested_direction = direction_aliases.get(
+            metric_direction.strip().lower()
+        ) if metric_direction is not None else None
+        if metric_direction is not None and requested_direction != active_spec["metric_direction"]:
+            return {
+                "error": "Requested metric direction conflicts with the active assurance specification.",
+                "expected_metric_direction": active_spec["metric_direction"],
+            }
+        metric = active_spec["primary_metric"]
+        metric_direction = active_spec["metric_direction"]
+    split_metadata = None
+    train_df = test_df = None
+    if split_id:
+        train_df, test_df, split_metadata, error = _load_saved_split(
+            file, target, sid, split_id
+        )
+        if error:
+            return error
     try:
-        policy = core_policy()(df[target], len(df), task=task, model=model)
+        initial_policy = core_policy()(df[target], len(df), task=task, model=model)
     except ValueError as exc:
         return {"error": str(exc)}
+    selected_task = initial_policy.task
+    selected_model = initial_policy.model
+
+    if split_id:
+        feature_columns = [
+            col for col in train_df.columns
+            if col != target and col != split_metadata.get("excluded_feature")
+        ]
+        X_train, X_test = train_df[feature_columns].copy(), test_df[feature_columns].copy()
+        y_train, y_test = train_df[target], test_df[target]
+        policy_target = y_train
+        policy_rows = len(train_df)
+        try:
+            policy = core_policy()(
+                policy_target, policy_rows, task=selected_task, model=selected_model
+            )
+        except ValueError as exc:
+            return {"error": str(exc)}
+    else:
+        X = df.drop(columns=[target])
+        y = df[target]
+        counts = y.value_counts()
+        stratify = (
+            y if selected_task == "classification" and len(counts) > 1 and counts.min() >= 2
+            else None
+        )
+        X_train, X_test, y_train, y_test = train_test_split(
+            X, y, test_size=.2, random_state=42, stratify=stratify
+        )
+        policy_target = y_train
+        policy_rows = len(X_train)
+        split_metadata = {
+            "split_id": None,
+            "strategy": "stratified" if stratify is not None else "random",
+            "parameters": {"test_size": 0.2, "seed": 42, "stratify": stratify is not None},
+            "source_path": str(Path(file).expanduser().resolve()),
+            "source_sha256": file_sha256(file),
+            "train_rows": len(X_train),
+            "test_rows": len(X_test),
+            "train_row_fingerprint": frame_fingerprint(pd.concat([X_train, y_train], axis=1)),
+            "test_row_fingerprint": frame_fingerprint(pd.concat([X_test, y_test], axis=1)),
+            "excluded_feature": None,
+        }
+        try:
+            policy = core_policy()(
+                policy_target, policy_rows, task=selected_task, model=selected_model
+            )
+        except ValueError as exc:
+            return {"error": str(exc)}
     selected_task = policy.task
     selected_model = policy.model
-    X = df.drop(columns=[target])
-    y = df[target]
-    counts = y.value_counts()
-    stratify = y if selected_task == "classification" and len(counts) > 1 and counts.min() >= 2 else None
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=.2, random_state=42, stratify=stratify
-    )
+    feature_columns = list(X_train.columns)
+    if active_spec:
+        confirmed = {
+            name for name, state in active_spec["feature_availability"].items()
+            if state["state"] == "confirmed"
+        }
+        feature_columns = [name for name in feature_columns if name in confirmed]
+        if not feature_columns:
+            return {"error": "Assurance specification has no confirmed model features.", "sid": sid}
+        X_train = X_train[feature_columns]
+        X_test = X_test[feature_columns]
+    if selected_task == "classification" and y_train.nunique(dropna=True) < 2:
+        return {"error": "Training split must contain at least two target classes."}
+    cv_splitter = None
+    cv_groups = None
+    if split_metadata["strategy"] == "group":
+        group_col = split_metadata.get("parameters", {}).get("group_col")
+        groups = train_df[group_col]
+        n_splits = min(5, int(groups.nunique()))
+        if n_splits < 2:
+            return {"error": "Group-aware tuning requires at least two training groups."}
+        cv_splitter = GroupKFold(n_splits=n_splits)
+        cv_groups = groups.to_numpy()
+        split_metadata["cv_strategy"] = "group_kfold"
+        split_metadata["cv_splits"] = n_splits
+    elif split_metadata["strategy"] == "temporal":
+        n_splits = min(5, len(X_train) - 1)
+        if n_splits < 2:
+            return {"error": "Time-aware tuning requires at least three training rows."}
+        cv_splitter = TimeSeriesSplit(n_splits=n_splits)
+        split_metadata["cv_strategy"] = "time_series"
+        split_metadata["cv_splits"] = n_splits
+    evaluation_use = None
+    evaluation_use_recorded = False
+    evaluation_reuse_count = 0
+    model_id = None
     try:
+        training_started = time.perf_counter()
         result = core_train()(
             selected_task, selected_model, X_train, y_train,
             tune=True,
@@ -67,19 +495,136 @@ def run_train(
             n_trials=policy.n_trials,
             timeout=policy.timeout,
             crossval=policy.crossval,
+            cv_splitter=cv_splitter,
+            cv_groups=cv_groups,
+            metric=metric,
+            metric_direction=metric_direction,
         )
+        training_wall_seconds = time.perf_counter() - training_started
+        model_id = f"run_{uuid.uuid4().hex[:12]}"
+        evaluation_frame = pd.concat([X_test, y_test.rename(target)], axis=1)
+        evaluation_use = EvaluationUse(
+            use_id=f"eval_{uuid.uuid4().hex[:12]}", sid=sid, model_id=model_id,
+            dataset_fingerprint=file_sha256(file),
+            evaluation_fingerprint=rowset_fingerprint(evaluation_frame),
+            target_column=target, purpose="selection", status="started",
+            created_at=pd.Timestamp.now(tz="UTC").isoformat(),
+            split_id=split_metadata.get("split_id"),
+            experiment_id=active_spec["experiment_id"] if active_spec else None,
+            spec_version=active_spec["version"] if active_spec else None,
+        )
+        evaluation_reuse_count = save_evaluation_use(evaluation_use)
+        evaluation_use_recorded = True
         metrics = result.evaluate(X_test, y_test)
+        direction = (
+            str(result.study.direction).lower().split(".")[-1]
+            if result.study is not None else ("minimize" if selected_task == "regression" else "maximize")
+        )
+        selection_metric = metric or ("accuracy" if selected_task == "classification" else "rmse")
+        requested_direction = (metric_direction or "").strip().lower()
+        direction_aliases = {
+            "max": "maximize", "maximize": "maximize", "higher": "maximize",
+            "higher_is_better": "maximize", "min": "minimize", "minimize": "minimize",
+            "lower": "minimize", "lower_is_better": "minimize",
+        }
+        selection_direction = direction_aliases.get(requested_direction) or {
+            "accuracy": "maximize", "balanced_accuracy": "maximize",
+            "f1": "maximize", "roc_auc": "maximize",
+            "rmse": "minimize", "mse": "minimize", "mae": "minimize", "r2": "maximize",
+        }.get(selection_metric, direction)
+        evaluation = _baseline_evaluation(
+            selected_task, y_train, y_test, metrics,
+            selection_metric=selection_metric,
+            selection_direction=selection_direction,
+        )
+        if evaluation_reuse_count:
+            evaluation["warnings"].append(
+                "This source dataset or exact evaluation rows were used in an earlier evaluation; treat the score as selection evidence, not an untouched final result."
+            )
+        predictions = np.asarray(result.predict(X_test))
+        if selected_task == "regression":
+            evaluation["residuals"] = residual_summary(y_test, predictions)
+            if evaluation["residuals"]["abs_error_vs_prediction_spearman"] is not None and abs(
+                evaluation["residuals"]["abs_error_vs_prediction_spearman"]
+            ) >= 0.5:
+                evaluation["warnings"].append(
+                    "Absolute error is strongly associated with prediction magnitude; inspect errors across the prediction range."
+                )
+        else:
+            scores = None
+            try:
+                scores = np.asarray(result.predict_proba(X_test))
+            except (AttributeError, NotImplementedError, RuntimeError, ValueError):
+                pass
+            evaluation["calibration_bins"] = calibration_bins(y_test, scores)
+        evaluation["warnings"].extend(
+            warning for warning in evaluation_warnings(
+                selected_task, y_test, metrics, scores if selected_task == "classification" else None
+            ) if warning not in evaluation["warnings"]
+        )
+        evaluation["operational"] = {
+            "training_wall_seconds": float(training_wall_seconds),
+            "inference_timing": inference_timing(result.predict, X_test),
+        }
         top_features = result.get_feature_importance(X_test, y_test)[:20]
         tree_summary = _error_summary(result, X_test, y_test, selected_task)
     except Exception as exc:
+        if evaluation_use_recorded:
+            finalize_evaluation_use(sid, evaluation_use.use_id, "failed")
         return {"error": f"Training failed: {type(exc).__name__}: {exc}"}
-    model_id = f"run_{uuid.uuid4().hex[:12]}"
+    if evaluation_use_recorded:
+        finalize_evaluation_use(sid, evaluation_use.use_id, "completed")
     model_dir = stratum_home() / "models"
     model_dir.mkdir(parents=True, exist_ok=True)
     artifact_path = model_dir / f"{model_id}.joblib"
     result.save(artifact_path)
-    save_artifact(sid, "fitted_model", str(artifact_path), model_id=model_id)
-    contract = build_data_contract(df, target, features=list(X.columns))
+    top5 = result.summarize_trials()
+    training_policy = policy.to_dict()
+    training_policy["selection"] = {
+        "metric": selection_metric,
+        "direction": selection_direction,
+        "cv_strategy": split_metadata.get("cv_strategy", "configured_by_training_policy"),
+        "cross_validation_enabled": bool(policy.crossval or cv_splitter is not None),
+    }
+    if active_spec:
+        training_policy["assurance"] = {
+            "experiment_id": active_spec["experiment_id"],
+            "spec_version": active_spec["version"],
+            "assessment_id": active_assessment["assessment_id"],
+        }
+    provenance = build_run_provenance(
+        df=df,
+        source_path=file,
+        target=target,
+        feature_names=feature_columns,
+        split_metadata=split_metadata,
+        training_policy=training_policy,
+        model_name=selected_model,
+        task=selected_task,
+        best_params=result.best_params,
+        preprocessing=result.get_pipeline_spec(),
+        metrics=metrics,
+        artifact_path=artifact_path,
+        decision_ids=[decision["decision_id"] for decision in get_decisions(sid, status=None)],
+        drift_reference_df=X_train,
+    )
+    provenance["lineage"]["join_checks"] = _join_check_lineage(
+        sid, provenance["dataset"]["sha256"]
+    )
+    provenance["lineage"]["repository_snapshots"] = _repository_lineage(
+        sid, provenance["dataset"]["sha256"]
+    )
+    save_artifact(
+        sid,
+        "fitted_model",
+        str(artifact_path),
+        model_id=model_id,
+        metadata={
+            "artifact_schema_version": 1,
+            **artifact_record(artifact_path),
+        },
+    )
+    contract = build_data_contract(df, target, features=feature_columns)
     save_artifact(
         sid,
         "data_contract",
@@ -87,20 +632,64 @@ def run_train(
         model_id=model_id,
         metadata={"contract": contract},
     )
-    top5 = result.summarize_trials()
-    direction = (
-        str(result.study.direction).lower().split(".")[-1]
-        if result.study is not None else ("minimize" if selected_task == "regression" else "maximize")
-    )
     metadata = {
         "model_name": selected_model, "task": selected_task, "best_params": result.best_params,
         "top_features": top_features, "decision_tree_summary": tree_summary, "optuna_top5": top5,
         "dataset_path": str(Path(file).expanduser().resolve()), "target_col": target,
-        "feature_names": list(X.columns), "feature_dtypes": {c: str(t) for c, t in X.dtypes.items()},
+        "feature_names": feature_columns,
+        "feature_dtypes": {c: str(t) for c, t in X_train.dtypes.items()},
         "preprocessing": result.get_pipeline_spec(), "metric_direction": direction,
         "artifact_path": str(artifact_path),
-        "training_policy": policy.to_dict(),
+        "training_policy": training_policy,
+        "split_metadata": split_metadata,
+        "evaluation": evaluation,
+        "evaluation_use": {
+            "use_id": evaluation_use.use_id if evaluation_use else None,
+            "purpose": evaluation_use.purpose if evaluation_use else None,
+            "status": "completed" if evaluation_use else "not_recorded",
+            "prior_uses": evaluation_reuse_count,
+        },
+        "provenance": provenance,
     }
+    assurance_tags = (training_policy.get("assurance") or {})
+    tracking = MLflowTrackingProvider().log_run(
+        model_id=model_id, model_path=str(artifact_path), metrics=metrics,
+        parameters={
+            "model_name": selected_model, "task": selected_task,
+            "selection_metric": selection_metric,
+            "metric_direction": selection_direction,
+            **(result.best_params or {}),
+        },
+        tags={
+            "stratum_sid": sid,
+            "stratum_experiment_id": assurance_tags.get("experiment_id", ""),
+            "stratum_spec_version": assurance_tags.get("spec_version", ""),
+            "stratum_assessment_id": assurance_tags.get("assessment_id", ""),
+        },
+        manifest={
+            "stratum_model_id": model_id,
+            "sid": sid,
+            "experiment_id": assurance_tags.get("experiment_id"),
+            "spec_version": assurance_tags.get("spec_version"),
+            "assessment_id": assurance_tags.get("assessment_id"),
+            "model_name": selected_model,
+            "task": selected_task,
+            "target_column": target,
+            "feature_names": feature_columns,
+            "feature_dtypes": metadata["feature_dtypes"],
+            "dataset_sha256": (provenance.get("dataset") or {}).get("sha256"),
+            "artifact_sha256": (provenance.get("artifact") or {}).get("sha256"),
+            "environment": provenance.get("environment"),
+            "split": {
+                "id": split_metadata.get("split_id"),
+                "strategy": split_metadata.get("strategy"),
+                "train_fingerprint": split_metadata.get("train_row_fingerprint"),
+                "test_fingerprint": split_metadata.get("test_row_fingerprint"),
+            },
+            "selection": training_policy.get("selection"),
+        },
+    )
+    metadata["tracking"] = tracking
     save_run(sid, model_id, result, metrics, metadata=metadata)
     best = top5[0] if top5 else None
     optuna_summary = (
@@ -111,5 +700,9 @@ def run_train(
         "model_id": model_id, "sid": sid, "model_name": selected_model, "task": selected_task,
         "metrics": metrics, "top_features": top_features, "best_params": result.best_params,
         "decision_tree_summary": tree_summary, "optuna_summary": optuna_summary,
-        "model_path": str(artifact_path), "training_policy": policy.to_dict(),
+        "model_path": str(artifact_path), "training_policy": training_policy,
+        "split_metadata": split_metadata,
+        "evaluation": evaluation,
+        "provenance": provenance,
+        "tracking": tracking,
     }

@@ -1,6 +1,11 @@
 # Stratum
 
-Local-first tabular ML for AI agents.
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![MCP](https://img.shields.io/badge/Agent%20interface-MCP-6B4FBB)](https://modelcontextprotocol.io/)
+[![Tests](https://img.shields.io/badge/tests-pytest-0A9EDC?logo=pytest&logoColor=white)](tests/)
+[![Local-first](https://img.shields.io/badge/data-local--first-2E8B57)](#privacy-and-storage)
+
+**Local-first tabular data analysis and machine learning for AI agents.**
 
 Stratum is the main product here: an MCP server that lets an agent inspect CSVs,
 audit modelling risks, split data, train models, validate them, score new rows,
@@ -10,6 +15,13 @@ service.
 It ships with **MLProj**, a small modular statistical modelling library. Stratum
 uses MLProj under the hood for model wrappers, tuning, scoring, feature
 importance, and fitted artifacts; you can also use MLProj directly from Python.
+
+**New here?** Follow [Quick Setup](#quick-setup) to install and try the included
+example. Then connect an [MCP agent](#mcp-setup), or use the
+[Python library](#direct-mlproj-usage) directly.
+
+**Tags:** `Python` `MCP` `tabular ML` `statistical modeling` `scikit-learn`
+`pandas` `local-first` `agent skills`
 
 ## What You Get
 
@@ -25,16 +37,9 @@ importance, and fitted artifacts; you can also use MLProj directly from Python.
 
 ## Install
 
-Stratum requires Python 3.12 or newer.
-
-```bash
-git clone https://github.com/VedMakes/Stratum
-cd Stratum
-python -m venv .venv
-. .venv/bin/activate
-python -m pip install -e ".[test]"
-python -m pytest
-```
+Stratum requires Python 3.12 or newer. For a guided install and first run,
+follow [Quick Setup](#quick-setup). Optional model boosters and LLM providers
+are not needed for the core workflow.
 
 Smoke-check the MCP entrypoint:
 
@@ -49,6 +54,130 @@ For only the core ML library, install without extras:
 python -m pip install -e .
 ```
 
+The `stratum` extra installs the MCP adapter; the command-line workflow uses
+the core dependencies. Optional model and analysis integrations are separate.
+The `assurance` extra installs the recommended MLflow and Pandera providers;
+it does not start a network server.
+
+```bash
+python -m pip install -e ".[catboost]"       # or .[lightgbm], .[xgboost]
+python -m pip install -e ".[boosters]"       # all three optional boosters
+python -m pip install -e ".[smote]"
+python -m pip install -e ".[visualization]"
+python -m pip install -e ".[stratum,llm-openai]"  # MCP plus OpenAI-backed tools
+python -m pip install -e ".[stratum,assurance]"   # MCP plus MLflow and Pandera
+python -m pip install -e ".[otlp-http]"           # optional OpenTelemetry HTTP/protobuf exporter
+python -m pip install -e ".[otlp-grpc]"           # optional OpenTelemetry gRPC exporter
+python -m pip install 'dvc>=3.9,<4'               # optional DVC lineage CLI
+```
+
+### Integration Status
+
+| Integration | Install / status | What Stratum uses it for | Package license metadata |
+| --- | --- | --- | --- |
+| MLflow | `assurance` extra; constrained to `>=3.18,<4`; CI installs it | Run/artifact tracking and opt-in workflow traces. Local traces use MLflow's local SQLite store by default. | Apache-2.0 ([PyPI](https://pypi.org/project/mlflow/3.18.1/)) |
+| Pandera | `assurance` extra; constrained to `>=0.36,<0.37`; CI installs it | Optional structural data-contract checks; unsupported or missing provider states remain explicit. | MIT ([PyPI](https://pypi.org/project/pandera/0.36.0/)) |
+| DVC | Install the CLI separately; a dedicated CI job is configured to exercise the real CLI path | Read-only local repository and pipeline-lineage inspection. No pull, remote access, or pipeline execution. | Apache-2.0 ([PyPI](https://pypi.org/project/dvc/)) |
+| OpenTelemetry OTLP destination | `otlp-http` or `otlp-grpc` extra; protocol-level receiver tests run in CI | Optional external trace export when explicitly configured. Phoenix server components are not bundled. | Apache-2.0 ([HTTP exporter](https://pypi.org/project/opentelemetry-exporter-otlp-proto-http/), [gRPC exporter](https://pypi.org/project/opentelemetry-exporter-otlp-proto-grpc/)) |
+| Evidently, Great Expectations, Fairlearn, Giskard | Not integrated or included in extras | No Stratum capability is claimed for these providers. Use their own supported workflows until an integration is justified and tested. | Not reviewed as Stratum dependencies because they are not included. |
+
+The table records integration scope, not a legal clearance or a complete
+transitive dependency license audit. CI currently targets Python 3.12; the
+assurance job is configured to test the resolver's MLflow and Pandera APIs and
+both OTLP exporter protocols against local receivers, while the separate DVC
+job checks the actual optional CLI. The receiver tests verify OTLP wire-level
+delivery, not interoperability with a particular hosted observability vendor.
+The local development environment may still report DVC runtime as
+`not_assessed` until that job or another installed-CLI run succeeds.
+
+The built-in `auto` model selection only uses models available in the current
+environment. An explicitly selected optional model reports which extra to
+install when its dependency is missing.
+
+## Quick Setup
+
+You need Git and Python 3.12 or newer. Open a terminal and run:
+
+```bash
+git clone https://github.com/VedMakes/Stratum.git
+cd Stratum
+python -m venv .venv
+```
+
+Activate the environment and install Stratum with its MCP support:
+
+```bash
+# macOS / Linux
+source .venv/bin/activate
+python -m pip install -e ".[stratum]"
+```
+
+```powershell
+# Windows PowerShell
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[stratum]"
+```
+
+Try profiling the included toy dataset:
+
+```bash
+stratum profile examples/churn.csv --target churn
+```
+
+The command prints JSON including a session ID (`sid`). This confirms the local
+CLI and data access work. The example is synthetic and intentionally small; it
+is for learning the workflow, not judging model quality. To run the test suite
+as well, install the test extra and execute pytest:
+
+```bash
+python -m pip install -e ".[stratum,test]"
+python -m pytest
+```
+
+## CLI Quickstart
+
+The CLI provides direct local access to the same profiling, audit, split,
+training, validation, reporting, and artifact workflows. This synthetic example
+contains no real customer data and is intentionally tiny; its model metrics are
+not evidence of useful generalization:
+
+Run each step and copy the IDs printed in the JSON response into the next
+command. First profile the data, then audit it using the returned `sid`:
+
+```bash
+stratum profile examples/churn.csv --target churn
+stratum audit examples/churn.csv --target churn --sid PASTE_SID_HERE
+```
+
+Then make a stratified split. Use the resulting `sid` and `split_id` to train;
+this ensures training uses the exact saved partitions:
+
+```bash
+stratum split examples/churn.csv --target churn --mode stratified --sid PASTE_SID_HERE
+stratum train examples/churn.csv --target churn --model logistic_regression --task classification --sid PASTE_SID_HERE --split-id PASTE_SPLIT_ID_HERE
+stratum report --sid PASTE_SID_HERE --format html --output session-report.html
+```
+
+Replace each `PASTE_..._HERE` placeholder with the matching value from the
+previous command's JSON. With only 32 synthetic rows, the holdout is tiny; do
+not interpret its scores as evidence that a model will work on real data.
+
+For monitoring against the immutable training-time feature summary saved with
+the model, use:
+
+```bash
+stratum drift-current YOUR_MODEL_ID new_customers.csv --sid YOUR_SID
+```
+
+Or compare two explicit CSV files with `stratum drift reference.csv current.csv`.
+Both drift commands accept `--psi-mild-threshold`,
+`--psi-significant-threshold`, `--psi-high-threshold`, and
+`--p-value-threshold`. Drift reports describe feature-distribution change, not
+target/label shift or model performance. P-values are unadjusted for multiple
+comparisons, and drift findings are prompts to investigate and validate on
+labeled current data, not automatic retraining decisions. Older runs without a
+stored training-time profile require an explicit reference CSV.
+
 ## MCP Setup
 
 After installation, configure your MCP client to launch `stratum-mcp`:
@@ -62,6 +191,40 @@ After installation, configure your MCP client to launch `stratum-mcp`:
   }
 }
 ```
+
+Config keys and file locations vary by MCP client. If the client cannot find
+the command, use the absolute executable path shown below, reload the client,
+and confirm Stratum's tools are listed. Begin with `stratum_profile` on a local
+CSV, using the [Agent Workflow](#agent-workflow) as a guide.
+
+Once connected, try asking your agent:
+
+> Use Stratum to inspect `examples/churn.csv` and explain what it can tell me.
+> This is a tiny synthetic example. Do not train a model unless I ask.
+
+If the agent says the Stratum tools are unavailable, check that the MCP client
+uses the same Python environment where you installed Stratum. You can avoid
+PATH issues by setting `command` to the full path of `.venv/bin/stratum-mcp`
+(macOS/Linux) or `.venv\Scripts\stratum-mcp.exe` (Windows), then restart the
+client. MCP configuration formats differ, so use the client's own instructions
+for where to put the JSON snippet.
+
+The stdio setup is covered by a subprocess smoke test that initializes MCP,
+lists the registered tools, calls `stratum_profile` on a temporary CSV, then
+reads that session back through `stratum_status`. This checks transport,
+serialization, and persistence without treating fixture data as a modeling
+benchmark. Synchronous tool handlers run one at a time in a worker thread so
+data/model work does not block MCP transport; a cancelled request does not
+interrupt an in-progress write. CI runs the smoke test against the installed
+package.
+
+## Optional Agent Skill
+
+The repository includes `skills/stratum-ml-workflow/SKILL.md`, a portable
+Agent Skill that guides compatible agents through Stratum's existing tools,
+decision gates, and evidence-based handoffs. It is optional and is not installed
+or activated by `pip install`; load the skill directory using your agent's
+documented skill mechanism. The skill does not replace code-enforced guardrails.
 
 If your client does not inherit the virtualenv `PATH`, use the absolute script
 path instead, for example:
@@ -110,22 +273,171 @@ export STRATUM_LLM_API_KEY=your-key
 Provider-specific variables such as `OPENAI_API_KEY`, `OPENAI_MODEL`,
 `ANTHROPIC_API_KEY`, and `ANTHROPIC_MODEL` are also accepted.
 
+Configuring an LLM provider enables external transmission for only
+`stratum_engineer` and `stratum_explain`. Engineering sends aggregate schema
+statistics, anonymized target-class counts, the requested goal, prior aggregate
+metrics and feature names, and minimized decision status. Explanation sends the
+question, run metrics/parameters/features, and minimized decision status. Raw
+rows, target labels, resolved-flag comments/reasoning, and data-derived error
+trees are not included. Known sensitive column names, emails, SSNs, UUIDs, and
+labeled identifiers are redacted, but heuristic redaction cannot recognize
+every sensitive value. Review prompts before using an external provider and
+follow that provider's data-handling policy. Session text is stored locally in
+SQLite; on POSIX systems, the database file is restricted to the current OS user
+(owner read/write). Multiple local MCP processes can share the database;
+SQLite writer contention waits up to 15 seconds by default. Set
+`STRATUM_SQLITE_BUSY_TIMEOUT_MS` to tune that wait. This is local SQLite
+coordination, not a distributed database or high-availability deployment.
+
 ## Agent Workflow
 
 1. Start with `stratum_status` to recover prior runs, decisions, and current best
-   model for the session.
+   model for the session. When starting a new session, pass the concise
+   analytical question as `goal` to `stratum_profile`; it is stored locally, not
+   as a conversation transcript.
 2. Profile and contract the dataset with `stratum_profile`.
 3. Audit data risks with `stratum_audit`, `stratum_leakage_deep`,
    `stratum_label_quality`, `stratum_join_check`, and `stratum_schema_check`.
+   For join lineage, first profile the actual joined CSV, then call
+   `stratum_join_check` with the source files plus that session's `sid` and
+   `output_file`. Stratum recomputes the requested join and records whether its
+   rows and columns match the training dataset; matched evidence is attached to
+   training provenance, while changed source files or a mismatched output remain
+   visible as such. This check does not decide whether a many-to-many join is
+   appropriate for the domain.
+   If the dataset is in a Git or DVC project, call `stratum_lineage` before
+   training. It records the dataset digest, Git commit/worktree state, DVC
+   metadata hashes, and local DVC status. DVC checks are read-only and do not
+   access remotes; without the DVC CLI, DVC state remains explicitly
+   `not_installed`/`not_assessed`.
+   For a specific binary-outcome question, use `stratum_association` only after
+   choosing the positive label and 1-10 relevant features. Numeric features use
+   Cliff's delta; categorical features use Cramer's V. Results include
+   bootstrap intervals, support, missing-row counts, and Benjamini-Hochberg
+   adjusted p-values. These are observational associations, not causal effects
+   or evidence that a feature is available at prediction time. The tool does
+   not scan every column automatically.
 4. Use `stratum_next_action`, `stratum_decisions`, `stratum_create_decision`, and
    `stratum_resolve_decision` when the agent needs user judgement.
-5. Split data with `stratum_split`, then check contamination with
-   `stratum_contamination`.
-6. Train with `stratum_train`, validate with `stratum_validate`, and investigate
-   weak areas with `stratum_segments` and `stratum_stability`.
+   After a saved run, `stratum_recommend` can summarize evidence-linked next
+   steps. Recommendations are not user decisions and never execute experiments;
+   ask before changing features, metric, or evaluation protocol.
+5. Choose a split with `stratum_split` (`random`, `stratified`, `group`,
+   `temporal`, or `predefined`; temporal splits also support a row gap), then
+   check contamination with `stratum_contamination`. Group splits keep groups
+   disjoint and exclude the group column from model features. Predefined splits
+   use a train/test assignment column and remove it from the saved partitions.
+   For an explicit, auditable pre-training gate, create a dataset-bound plan
+   with `stratum_assurance_plan`, recording feature availability as confirmed,
+   rejected, or unknown from evidence rather than assumption. Then call
+   `stratum_assurance_assess` with the persisted split ID. It executes the
+   contract, label-quality, leakage, split-contamination, provenance, and
+   blocking-decision checks. The `assurance` extra adds Pandera-backed
+   structural validation; without it the provider check is explicitly recorded
+   as `not_installed`/`not_assessed`, while the separate native contract check
+   still reports its own result. `stratum_status` and `stratum_report` include
+   assessments, findings, evidence references, provider execution state, and
+   append-only invalidation records. A new spec version, changed
+   assurance-relevant session decision, changed source fingerprint, or
+   modified/missing saved split or changed assurance policy version makes
+   affected assessments stale; historical
+   findings and provider records are retained but cannot authorize training.
+   Before assurance-mode training, Stratum compares the recorded Python,
+   platform, NumPy, pandas, SciPy, and Pandera API/version identity with the
+   current runtime; a change stales the assessment and requires reassessment.
+   This runtime invalidation rule is part of assurance policy version `1.2.0`;
+   older assessments are invalidated.
+   `stratum_status` also checks the session source fingerprint and saved split
+   checksums and returns `source_freshness`; missing or changed inputs stale
+   affected planned/approved assessments before training is attempted.
+   Status and report responses annotate each finding/provider/evidence record
+   with its parent assessment state so historical `executed` provider work is
+   not confused with current evidence. They also expose the latest recorded
+   health checks for implemented adapters with timestamps; these verify the
+   adapter API, not remote backend connectivity or live service health.
+   A `ready_for_training` result authorizes only that
+   dataset fingerprint and split; rejected or unlisted features are not used
+   for the planned experiment. Findings remain visible and unresolved/high-risk
+   conditions block training. This is a pre-training assessment, not a claim
+   that a model has passed evaluation.
+6. Pass the returned `split_id` and `sid` to `stratum_train` to train and
+   evaluate on those exact saved partitions. Each split has unique persisted
+   files and a manifest with source and partition checksums, so later splits do
+   not invalidate earlier split IDs. In sessions with an assurance plan,
+   training requires the matching ready assessment and its exact split ID;
+   pass `experiment_id` when the session contains multiple plans. Sessions
+   without an assurance plan keep the ordinary exploratory path. Training
+   without a `split_id` retains a deterministic internal holdout and records
+   its strategy. Tuning from group
+   and temporal splits uses GroupKFold and TimeSeriesSplit respectively;
+   predefined splits reject exact row-value overlap across partitions. Training
+   compares against a majority-prior classifier or mean-prediction regressor on
+   the same holdout, and returns per-class scores, probability metrics when
+   supported, and evaluation warnings. Validate with
+   `stratum_validate`, investigate error slices with `stratum_segments`, compare
+   task metrics across a selected column with `stratum_group_evaluation`, and
+   estimate fold spread with `stratum_stability`. Group evaluation reports
+   support thresholds and is descriptive, not a fairness or causal assessment.
+   Training defaults to accuracy for classification and RMSE for regression;
+   pass `metric` and optionally `metric_direction` to state another tuning
+   objective. The chosen objective is saved separately from holdout metrics.
+   With the `assurance` extra installed, new runs are logged to a local MLflow
+   SQLite store and local artifact directory by default, while Stratum retains
+   the existing local run/artifact path for compatibility. Without MLflow,
+   training continues locally and records `not_installed`. Setting
+   `STRATUM_MLFLOW_TRACKING_URI` opts into a configured tracking backend;
+   `STRATUM_MLFLOW_ARTIFACT_ROOT` can select its artifact root. A remote URI
+   receives the model artifact plus run metadata, so review that destination's
+   data/privacy policy before configuring it. Tracking metadata includes a
+   digest of the model/artifact identity and credential-stripped backend and
+   artifact destination; it does not echo URI credentials. `stratum_status` and
+   `stratum_report` expose the MLflow run and artifact references. If the local
+   model file is missing or fails its hash check, Stratum can recover the
+   recorded MLflow artifact only after its bytes match the saved provenance
+   hash. MLflow HTTP request duration and retries can be tuned with its standard
+   `MLFLOW_HTTP_REQUEST_TIMEOUT` and `MLFLOW_HTTP_REQUEST_MAX_RETRIES` settings;
+   configure them for the latency and availability of a remote backend.
+   Tracing is separate and **off by default**. After installing the `assurance`
+   extra, set `STRATUM_TRACING_ENABLED=1` to create MLflow spans for MCP and CLI
+   operations. Stratum records only tool names and allowlisted workflow IDs;
+   it does not attach rows, prompts, feature values, tool inputs/outputs, or
+   exception messages. Trace and span IDs are returned in `_stratum_trace` and
+   linked into the session report. `submitted` means the span context was
+   created; Stratum does not synchronously confirm remote persistence. Traces
+   use the same configured MLflow tracking destination as run tracking, or its
+   local SQLite store by default.
+   If `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is explicitly configured, install
+   `.[otlp-http]` with `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf`, or
+   `.[otlp-grpc]` with protocol `grpc`, and review that destination's data
+   policy. MLflow's standard `MLFLOW_TRACE_ENABLE_OTLP_DUAL_EXPORT=true` option
+   can be used when both MLflow and the configured OTLP destination should
+   receive traces. Stratum does not install or bundle Phoenix.
+   For a final evaluation claim, freeze the selected artifact with
+   `stratum_freeze_candidate`, then call `stratum_validate` with
+   `purpose="final"` on a separate, previously unused labeled dataset. Stratum
+   records evaluation-set use and permits a final evaluation only once;
+   reused data remains validation evidence, not an untouched final result.
+   `stratum_status` and `stratum_report` expose the use ledger and freezes.
+   The report also includes a typed claim register. It only supports baseline
+   or run-to-run improvements when completed evaluation-use records match the
+   dataset, target, metric, and exact split. Population generalization,
+   temporal validity, subgroup adequacy, and production readiness remain
+   `not_assessed` unless their distinct evidence requirements are met; this
+   offline workflow does not infer them from a strong holdout score.
+   Run and compare outputs include local training time and warm batch inference
+   latency as hardware-dependent context, not as a combined model score.
+   Stability evaluation reuses the saved split design:
+   repeated stratified/group folds for IID/group data, or ordered walk-forward
+   folds with the saved gap for temporal data. Predefined partitions are not
+   randomly re-split.
 7. Score new data with `stratum_predict`, monitor drift with
    `stratum_drift_current`, compare runs with `stratum_compare`, export with
    `stratum_export`, and summarize the trail with `stratum_report`.
+
+Blocking decisions must declare `safe_answers`. A recommendation is not a user
+decision: only an answer explicitly listed as safe clears the workflow gate.
+Unknown, deferred, and unsafe answers remain visible and keep training,
+prediction, and export blocked until the decision is safely resolved.
 
 ## MCP Tool Map
 
@@ -147,17 +459,24 @@ Data and guardrail tools:
 - `stratum_drift`
 - `stratum_drift_current`
 - `stratum_audit`
+- `stratum_assurance_plan`
+- `stratum_assurance_assess`
 - `stratum_leakage_deep`
 - `stratum_label_quality`
 - `stratum_contamination`
 - `stratum_join_check`
+- `stratum_lineage`
 
 Modelling and analysis tools:
 
 - `stratum_engineer`
+- `stratum_association`
+- `stratum_recommend`
 - `stratum_train`
 - `stratum_validate`
+- `stratum_freeze_candidate`
 - `stratum_segments`
+- `stratum_group_evaluation`
 - `stratum_stability`
 - `stratum_predict`
 - `stratum_explain`
@@ -166,6 +485,25 @@ Modelling and analysis tools:
 - `stratum_report`
 
 ## Direct MLProj Usage
+
+Run the same selected-feature association analysis from the CLI:
+
+```bash
+stratum association customers.csv --outcome churn --positive-label 1 \
+  --feature tenure_months --feature support_calls
+```
+
+The MCP tool accepts the same inputs as `file`, `outcome`, `positive_label`,
+and a list of selected `features`. Each result is saved as a
+`statistical_analysis` session artifact and included in `stratum_report`.
+Inspect next-step suggestions from saved evidence with:
+
+```bash
+stratum recommend --sid SESSION_ID
+```
+
+Alternatively, use `--file customers.csv`. This records the recommendations,
+not an approval or experiment.
 
 MLProj gives the local modelling layer a stable Python API. Use it directly when
 you want ordinary script/notebook control without the MCP loop.
@@ -243,26 +581,63 @@ result = train(
 )
 ```
 
-Built-in metrics include `accuracy`, `f1`, and `roc_auc` for classification, and
-`rmse`, `mse`, `mae`, and `r2` for regression. Custom metrics are supported by
-passing a callable with `metric_direction="minimize"` or
+`result.evaluate(X, y)` returns aggregate and per-class classification metrics.
+When probabilities are available it also reports ROC-AUC, binary PR-AUC
+(average precision, with the positive class identified in the metrics), and
+Brier score. Regression evaluation reports MAE, RMSE, MSE, and R-squared.
+
+Built-in selection metrics include `accuracy`, `balanced_accuracy`, `f1`, and
+`roc_auc` for classification, and `rmse`, `mse`, `mae`, and `r2` for
+regression. The model-versus-baseline comparison uses the selected objective;
+if that metric is unavailable on the holdout, the comparison is marked
+`not_assessed` rather than substituted with another metric. Custom metrics are
+supported by passing a callable with `metric_direction="minimize"` or
 `metric_direction="maximize"`.
+
+For imbalanced classification, pass `use_smote=True`. Resampling runs inside
+the model pipeline after fold-specific imputation and encoding, so CV validation
+folds and holdout rows remain untouched. The final fitted pipeline resamples
+only the data passed to its training fit.
 
 ## Privacy And Storage
 
-Raw data and row-level values stay on the machine. The journal stores structured
-session summaries and payloads, not full raw conversation transcripts. LLM calls,
-when enabled, use column metadata, aggregate counts, saved metrics, feature
-rankings, and error summaries; PII-like column names are masked before
-transmission. Calls degrade to local results when the provider, key, model, SDK,
-or API is unavailable.
+CSV rows and original cell values are processed locally and are not included in
+the structured LLM data payload. The journal stores structured session
+summaries and payloads, not full raw conversation transcripts. When enabled,
+LLM calls send aggregate schema statistics, anonymized target-class counts,
+the user's goal or question, saved metrics and feature names, and minimized
+decision status. User-written goal or question text may itself contain
+sensitive values and is transmitted after best-effort heuristic redaction;
+redaction is not a guarantee. Raw target labels, resolved-flag
+comments/reasoning, and data-derived error trees are excluded. Review prompts
+before using an external provider and follow that provider's data-handling
+policy. Calls degrade to local results when the provider, key, model, SDK, or
+API is unavailable.
 
 By default, fitted models are stored under `~/.stratum/models` and sessions under
 `~/.stratum/sessions.db`. Override both with `STRATUM_HOME`, or only the database
 with `STRATUM_DB_PATH`.
 
-Only load `.joblib` artifacts from trusted sources and compatible dependency
-versions.
+Each trained run records a versioned provenance manifest: source CSV hash and
+frame fingerprint, schema, target/features, split and selection protocol,
+hyperparameters, preprocessing pipeline, decision IDs, environment versions,
+the selected estimator's distribution/version, and the fitted artifact
+checksum. Prediction and evaluation verify the recorded artifact path and
+SHA-256 before deserialization. Changed or unavailable estimator versions are
+reported as warnings or not assessed; artifact integrity failures still block
+deserialization. Older provenance remains readable, but runs without verifiable
+artifact provenance must be retrained.
+
+Joblib deserialization can execute code. Stratum only supports artifacts created
+by its local training workflow; never register or load a `.joblib` file from an
+unknown source. The checksum detects changes relative to the saved run record,
+but is not a signature proving who created the artifact.
+
+Artifacts are retained locally and are not automatically pruned. Back up
+`STRATUM_HOME` and, when configured separately, `STRATUM_DB_PATH` together.
+Deleting individual model files leaves runs that can no longer be loaded. For
+full cleanup, stop Stratum and remove its home directory and any separately
+configured session database after preserving anything you need.
 
 ## Project Layout
 
@@ -280,6 +655,13 @@ versions.
 Run the suite with:
 
 ```bash
+python -m pytest
+```
+
+For the broader optional-dependency test environment:
+
+```bash
+python -m pip install -e ".[stratum,test,boosters,smote,visualization]"
 python -m pytest
 ```
 

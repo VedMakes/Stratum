@@ -4,13 +4,16 @@ import pandas as pd
 
 from stratum.session import (
     create_session,
+    create_decision,
     resolve_flag,
     save_artifact,
     save_flag,
     save_run,
 )
+from stratum.provenance import artifact_record, environment_snapshot
 from stratum.tools.tool_predict import run_predict
-from stratum.tools.tool_status import run_status
+from stratum.tools.tool_report import run_report
+from stratum.tools.tool_status import _best_run, _primary_metric, run_status
 
 
 class TinyClassifier:
@@ -30,15 +33,46 @@ class Result:
     best_params = {}
 
 
-def _save_model_run(tmp_path, sid, model_id, accuracy):
+def test_status_ranks_runs_by_latest_saved_selection_objective():
+    accuracy_run = {
+        "metrics": {"accuracy": .95, "f1_weighted": .4},
+        "task": "classification",
+        "training_policy": {"selection": {"metric": "accuracy", "direction": "maximize"}},
+    }
+    f1_run = {
+        "metrics": {"accuracy": .7, "f1_weighted": .8},
+        "task": "classification",
+        "training_policy": {"selection": {"metric": "f1", "direction": "maximize"}},
+    }
+    balanced_accuracy_run = {
+        "metrics": {"accuracy": .9, "balanced_accuracy": .71},
+        "task": "classification",
+        "training_policy": {
+            "selection": {"metric": "balanced_accuracy", "direction": "maximize"}
+        },
+    }
+
+    assert _primary_metric(f1_run) == ("f1_weighted", .8, "maximize")
+    assert _primary_metric(balanced_accuracy_run) == ("balanced_accuracy", .71, "maximize")
+    assert _best_run([accuracy_run, f1_run]) is f1_run
+
+
+def _save_model_run(tmp_path, sid, model_id, accuracy, evaluation=None):
     artifact_path = tmp_path / f"{model_id}.joblib"
     joblib.dump(TinyClassifier(), artifact_path)
     save_run(sid, model_id, Result(), {"accuracy": accuracy}, metadata={
         "model_name": "tiny",
         "task": "classification",
+        "evaluation": evaluation or {},
         "feature_names": ["score"],
         "feature_dtypes": {"score": "float64"},
         "artifact_path": str(artifact_path),
+        "provenance": {
+            "schema_version": 1,
+            "artifact": artifact_record(artifact_path),
+            "environment": environment_snapshot(),
+        },
+        "split_metadata": {"split_id": "split_saved", "strategy": "group"},
     })
     return artifact_path
 
@@ -74,6 +108,43 @@ def test_predict_requires_trained_features(tmp_path):
     assert "missing required feature columns" in result["error"]
 
 
+def test_predict_refuses_artifact_checksum_mismatch_before_deserialization(tmp_path, monkeypatch):
+    sid = create_session(str(tmp_path / "train.csv"), "target")
+    artifact = _save_model_run(tmp_path, sid, "run_tampered", .8)
+    artifact.write_bytes(artifact.read_bytes() + b"tampered")
+    data = tmp_path / "new.csv"
+    pd.DataFrame({"score": [.2]}).to_csv(data, index=False)
+    monkeypatch.setattr(
+        "stratum.tools.tool_predict.joblib.load",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not deserialize")),
+    )
+
+    result = run_predict("run_tampered", str(data), sid=sid)
+
+    assert "checksum mismatch" in result["error"]
+
+
+def test_predict_is_blocked_by_unresolved_domain_decision(tmp_path):
+    sid = create_session(str(tmp_path / "train.csv"), "target")
+    _save_model_run(tmp_path, sid, "run_blocked", .8)
+    create_decision(
+        sid,
+        "temporal_availability",
+        "Was the date available before prediction?",
+        "Post-outcome values can leak the target.",
+        options=["available_before_prediction", "post_outcome", "unknown"],
+        safe_answers=["available_before_prediction"],
+        blocking=True,
+    )
+    data = tmp_path / "new.csv"
+    pd.DataFrame({"score": [.2]}).to_csv(data, index=False)
+
+    result = run_predict("run_blocked", str(data), sid=sid)
+
+    assert result["recommended_action"] == "ask_user"
+    assert result["blocked_decisions"]
+
+
 def test_status_summarises_session_by_sid_or_file(tmp_path):
     dataset = tmp_path / "train.csv"
     dataset.write_text("score,target\n.1,0\n.9,1\n", encoding="utf-8")
@@ -98,9 +169,29 @@ def test_status_summarises_session_by_sid_or_file(tmp_path):
     assert by_file["sid"] == sid
     assert by_sid["best_model"] == "best"
     assert by_sid["current_metric"] == "accuracy"
+    assert by_sid["runs"][-1]["split_strategy"] == "group"
     assert by_sid["current_score"] == .84
     assert round(by_sid["improvement"], 2) == .13
     assert by_sid["engineered_features"] == [
         "support_tickets_per_month", "days_since_last_login"
     ]
     assert by_sid["resolved_flags"][0]["user_comment"] == "recorded at signup"
+
+
+def test_status_uses_training_evaluation_baseline_for_single_run(tmp_path):
+    sid = create_session(str(tmp_path / "train.csv"), "target")
+    evaluation = {
+        "baseline": {"name": "prior_dummy", "metrics": {"accuracy": .57}},
+    }
+    _save_model_run(tmp_path, sid, "run_with_baseline", .86, evaluation=evaluation)
+
+    status = run_status(sid=sid)
+
+    assert status["best_model"] == "run_with_baseline"
+    assert status["current_score"] == .86
+    assert status["baseline_score"] == .57
+    assert round(status["improvement"], 2) == .29
+    assert status["baseline_source"] == "evaluation_baseline"
+    report = run_report(sid=sid)
+    assert report["baseline_score"] == .57
+    assert report["baseline_source"] == "evaluation_baseline"

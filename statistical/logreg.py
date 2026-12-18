@@ -33,7 +33,6 @@ class LogRegModel(BaseModel):
                 "solver": Categorical(['lbfgs', 'liblinear', 'saga']),  # Optimization algorithm
                 "max_iter": Integer(100, 1000),  # Maximum number of iterations
                 "tol": Real(1e-4, 1e-2),  # Tolerance for stopping criteria
-                "verbose": Categorical([0, 1])  # Verbosity level
             }
 
 

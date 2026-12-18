@@ -9,12 +9,15 @@ import numpy as np
 from sklearn.base import BaseEstimator, TransformerMixin, clone, is_classifier
 from sklearn.metrics import (
     accuracy_score,
+    average_precision_score,
     balanced_accuracy_score,
+    brier_score_loss,
     f1_score,
     make_scorer,
     mean_absolute_error,
     mean_squared_error,
     precision_score,
+    precision_recall_fscore_support,
     r2_score,
     recall_score,
     roc_auc_score,
@@ -286,12 +289,14 @@ class BaseModel(ABC):
         self.verbose = verbose
         self._standardize = needs_scaling
         self._use_smote = use_smote
+        self._smote_enabled = False
         self._requested_CUDA = supports_cuda
         self._enable_CUDA = bool(supports_cuda)
 
         self.train_X = None
         self.train_y = None
         self.param_search_space = {}
+        self.cv_groups = None
 
         self._model = None
         self._params = {}
@@ -486,7 +491,13 @@ class BaseModel(ABC):
         if model is None:
             raise RuntimeError("No model is available.")
         if hasattr(model, "steps") and len(model.steps) > 1:
-            return model[:-1].transform(X)
+            transformed = X
+            for _, step in model.steps[:-1]:
+                if hasattr(step, "fit_resample"):
+                    continue
+                if hasattr(step, "transform"):
+                    transformed = step.transform(transformed)
+            return transformed
         return X
 
     def feature_names(self, X=None, model=None):
@@ -494,6 +505,9 @@ class BaseModel(ABC):
         model = model or self._best_model
 
         if hasattr(model, "named_steps"):
+            encoder = model.named_steps.get("encoder")
+            if encoder is not None and getattr(encoder, "columns_", None) is not None:
+                return list(encoder.columns_)
             try:
                 return list(model[:-1].get_feature_names_out())
             except Exception:
@@ -581,6 +595,9 @@ class BaseModel(ABC):
             },
             "Classifier": {
                 "accuracy": ScoreSpec("accuracy", accuracy_score, "maximize", "accuracy"),
+                "balanced_accuracy": ScoreSpec(
+                    "balanced_accuracy", balanced_accuracy_score, "maximize", "balanced_accuracy"
+                ),
                 "f1": ScoreSpec(
                     "f1",
                     lambda y_true, y_pred: f1_score(y_true, y_pred, average="weighted"),
@@ -681,8 +698,11 @@ class BaseModel(ABC):
             self.param_search_space = {}
 
     def _prepare_training_data(self, X, y):
-        X_train, y_train = self._apply_smote(X, y)
+        self._smote_enabled = self._check_imbalance_and_prompt(y)
+        X_train, y_train = X, y
         if self._enable_CUDA:
+            if self._smote_enabled:
+                raise RuntimeError("SMOTE currently uses a CPU implementation; disable SMOTE for CUDA training.")
             X_train, y_train = self._port_data_to_cuda(X_train, y_train, fit=True)
             if self.verbose >= 1:
                 print("Data ported to GPU using cuDF.")
@@ -740,14 +760,26 @@ class BaseModel(ABC):
 
         steps = [(
             "imputer",
-            DataFrameImputer(categorical_as_category=self._model_supports_categoricals()),
+            DataFrameImputer(
+                categorical_as_category=(
+                    self._model_supports_categoricals() and not self._smote_enabled
+                )
+            ),
         )]
-        if not self._model_supports_categoricals():
+        if not self._model_supports_categoricals() or self._smote_enabled:
             steps.append(("encoder", DummyEncoder()))
+        if self._smote_enabled:
+            from imblearn.over_sampling import SMOTE
+
+            steps.append(("smote", SMOTE(random_state=42)))
         if self._standardize:
             steps.append(("scaler", StandardScaler()))
         steps.append(("model", model))
 
+        if self._smote_enabled:
+            from imblearn.pipeline import Pipeline as ImbalancedPipeline
+
+            return ImbalancedPipeline(steps)
         return Pipeline(steps)
 
     def _cross_val_score(self, params):
@@ -755,7 +787,9 @@ class BaseModel(ABC):
 
     def _cpu_cross_val_score(self, X, y, params, cv_splits):
         model = self._build_model(params, use_cuda=False)
-        if self._mode == "Classifier":
+        if hasattr(cv_splits, "split"):
+            cv_strategy = cv_splits
+        elif self._mode == "Classifier":
             cv_strategy = StratifiedKFold(n_splits=cv_splits, shuffle=True, random_state=42)
         else:
             cv_strategy = KFold(n_splits=cv_splits, shuffle=True, random_state=42)
@@ -765,6 +799,7 @@ class BaseModel(ABC):
             X,
             y,
             cv=cv_strategy,
+            groups=self.cv_groups,
             scoring=self._score_spec.cv_scorer,
             n_jobs=self.n_jobs,
             error_score="raise",
@@ -826,22 +861,6 @@ class BaseModel(ABC):
         self._use_smote = answer in {"yes", "y"}
         return self._use_smote
 
-    def _apply_smote(self, X, y):
-        if self._enable_CUDA and self._use_smote:
-            raise RuntimeError("SMOTE currently uses a CPU implementation; disable SMOTE for CUDA training.")
-        if not self._check_imbalance_and_prompt(y):
-            return X, y
-
-        from imblearn.over_sampling import SMOTE
-
-        if hasattr(X, "select_dtypes") and X.select_dtypes(include=["object", "category"]).shape[1] > 0:
-            X = DummyEncoder().fit_transform(X)
-
-        X_resampled, y_resampled = SMOTE(random_state=42).fit_resample(X, y)
-        if self.verbose >= 1:
-            print(f"Applied SMOTE: resampled to {X_resampled.shape[0]} rows.")
-        return X_resampled, y_resampled
-
     def _stratify_target(self, y):
         if self._mode != "Classifier":
             return None
@@ -856,6 +875,11 @@ class BaseModel(ABC):
             y_pred = self.predict(X_test)
         y_test_metric = self._as_metric_array(y_test)
         y_pred_metric = self._as_metric_array(y_pred)
+        classes = getattr(self._best_model, "classes_", np.unique(y_test_metric))
+        classes = self._as_metric_array(classes)
+        per_class = precision_recall_fscore_support(
+            y_test_metric, y_pred_metric, labels=classes, zero_division=0
+        )
         metrics = {
             "accuracy": float(accuracy_score(y_test_metric, y_pred_metric)),
             "balanced_accuracy": float(balanced_accuracy_score(y_test_metric, y_pred_metric)),
@@ -864,6 +888,15 @@ class BaseModel(ABC):
                 precision_score(y_test_metric, y_pred_metric, average="weighted", zero_division=0)
             ),
             "recall_weighted": float(recall_score(y_test_metric, y_pred_metric, average="weighted", zero_division=0)),
+            "per_class": {
+                str(label): {
+                    "precision": float(per_class[0][index]),
+                    "recall": float(per_class[1][index]),
+                    "f1": float(per_class[2][index]),
+                    "support": int(per_class[3][index]),
+                }
+                for index, label in enumerate(classes)
+            },
         }
 
         try:
@@ -876,11 +909,23 @@ class BaseModel(ABC):
                     return metrics
                 y_score = self._as_metric_array(y_score)
                 if getattr(y_score, "ndim", 1) == 2 and y_score.shape[1] == 2:
-                    metrics["roc_auc"] = float(roc_auc_score(y_test_metric, y_score[:, 1]))
-                elif getattr(y_score, "ndim", 1) == 2:
-                    metrics["roc_auc_ovr_weighted"] = float(
-                        roc_auc_score(y_test_metric, y_score, multi_class="ovr", average="weighted")
-                    )
+                    metrics["positive_class"] = str(classes[1])
+                    binary_true = (y_test_metric == classes[1]).astype(int)
+                    metrics["pr_auc"] = float(average_precision_score(binary_true, y_score[:, 1]))
+                    metrics["brier_score"] = float(brier_score_loss(binary_true, y_score[:, 1]))
+                    try:
+                        metrics["roc_auc"] = float(roc_auc_score(binary_true, y_score[:, 1]))
+                    except ValueError:
+                        pass
+                elif getattr(y_score, "ndim", 1) == 2 and len(classes) > 2:
+                    one_hot = np.column_stack([y_test_metric == label for label in classes]).astype(float)
+                    metrics["brier_score"] = float(np.mean(np.sum((y_score - one_hot) ** 2, axis=1)))
+                    try:
+                        metrics["roc_auc_ovr_weighted"] = float(
+                            roc_auc_score(y_test_metric, y_score, labels=classes, multi_class="ovr", average="weighted")
+                        )
+                    except ValueError:
+                        pass
         except ValueError:
             pass
 

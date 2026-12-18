@@ -7,7 +7,8 @@ import numpy as np
 import pandas as pd
 
 from ..common import json_safe, load_csv
-from ..session import get_run, save_artifact
+from ..provenance import verify_run_artifact
+from ..session import get_run, get_workflow_blockers, save_artifact
 
 
 def _confidence(estimator, X: pd.DataFrame, predictions: np.ndarray) -> list[float | None]:
@@ -38,8 +39,19 @@ def run_predict(
         return {"error": f"Model '{model_id}' not found. Run stratum_train first."}
     if sid and sid != run["sid"]:
         return {"error": f"Model '{model_id}' does not belong to session '{sid}'."}
+    blockers = get_workflow_blockers(run["sid"])
+    if blockers:
+        return {
+            "error": "Prediction is blocked by unresolved domain decisions.",
+            "sid": run["sid"],
+            "recommended_action": "ask_user",
+            "blocked_decisions": blockers,
+        }
     if not run.get("artifact_path"):
         return {"error": f"Model '{model_id}' has no fitted artifact path."}
+    integrity = verify_run_artifact(run)
+    if "error" in integrity:
+        return integrity
 
     df, error = load_csv(file)
     if error:
@@ -52,7 +64,7 @@ def run_predict(
         return {"error": f"Input CSV is missing required feature columns: {missing}"}
 
     try:
-        estimator = joblib.load(run["artifact_path"])
+        estimator = joblib.load(integrity["artifact_path"])
         X = df[features].copy()
         predictions = np.asarray(estimator.predict(X))
         confidence = _confidence(estimator, X, predictions)
@@ -95,5 +107,6 @@ def run_predict(
             _positive_count(predictions, confidence)
             if run["task"] == "classification" else None
         ),
+        "warnings": integrity["warnings"],
         "output_path": str(saved_path) if saved_path else None,
     })

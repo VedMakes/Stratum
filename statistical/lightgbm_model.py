@@ -8,9 +8,17 @@ class LightGBMModel(BaseModel):
         super().__init__(mode = mode, crossval = crossval, needs_scaling = False, use_smote= use_smote, supports_cuda = supports_cuda, verbose=verbose)
         
         if mode == "Regressor":
-            self._model = LGBMRegressor(random_state=42, device ='gpu' if self._enable_CUDA else 'cpu')
+            self._model = LGBMRegressor(
+                random_state=42,
+                device='gpu' if self._enable_CUDA else 'cpu',
+                verbosity=-1,
+            )
         elif mode == "Classifier":
-            self._model = LGBMClassifier(random_state=42, device='gpu' if self._enable_CUDA else 'cpu')
+            self._model = LGBMClassifier(
+                random_state=42,
+                device='gpu' if self._enable_CUDA else 'cpu',
+                verbosity=-1,
+            )
         else:
             raise ValueError(f"Unsupported mode: {mode}")
         
@@ -31,6 +39,37 @@ class LightGBMModel(BaseModel):
             self.param_search_space["scale_pos_weight"] = Real(0.5, 10.0)
         
         self.cv_method = lgb.cv if self.opt_crossval else None
+
+    def _sample_params(self, trial):
+        from skopt.space import Categorical, Integer, Real
+
+        params = {}
+        boosting_type = trial.suggest_categorical(
+            "boosting_type", list(self.param_search_space["boosting_type"].categories)
+        )
+        for name, space in self.param_search_space.items():
+            if name == "boosting_type":
+                params[name] = boosting_type
+            elif boosting_type == "goss" and name in {"subsample", "subsample_freq"}:
+                continue
+            elif isinstance(space, Integer):
+                params[name] = trial.suggest_int(name, space.low, space.high)
+            elif isinstance(space, Real):
+                params[name] = trial.suggest_float(
+                    name,
+                    space.low,
+                    space.high,
+                    log=getattr(space, "prior", "") in {"log-uniform", "log"},
+                )
+            elif isinstance(space, Categorical):
+                params[name] = trial.suggest_categorical(name, list(space.categories))
+            else:
+                params[name] = space
+
+        if boosting_type == "goss":
+            params["subsample"] = 1.0
+            params["subsample_freq"] = 0
+        return self._sanitize_params(params)
     
     
     
