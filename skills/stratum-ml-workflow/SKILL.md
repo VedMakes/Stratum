@@ -91,6 +91,12 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
 - Choose a split compatible with the declared prediction task: consider
   stratification for classification, group separation for repeated entities,
   and temporal ordering for future prediction. Ask if structure is unclear.
+- Keep the outer holdout design distinct from cross-validation inside the
+  training partition. For future prediction, declare an explicit
+  `validation_plan` with `strategy="time_series"`, a domain-valid
+  `time_column`, and the requested `n_splits` (and `gap_periods` when justified).
+  Never infer this plan from a temporal outer split. A source-order index is
+  not a timestamp unless the data owner confirms what that ordering means.
 - Call `stratum_split` and retain both returned `sid` and `split_id`. Pass both
   to `stratum_train` so training uses the persisted partition. Never imply that
   a random split is valid merely because the tool can create one.
@@ -111,6 +117,11 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
   `stratum_group_evaluation` for a requested subgroup comparison. Explain
   support limitations; subgroup comparisons are not automatically fairness or
   causal assessments.
+- For runs with a saved temporal `validation_plan`, stability uses that
+  walk-forward schedule on the saved training partition only; do not describe
+  it as a second evaluation of the outer holdout. Stability defaults to the
+  saved model-selection metric unless the user explicitly requests an
+  override; report the metric source and protocol when interpreting spread.
 - Use `stratum_compare` for saved runs and `stratum_explain` for a question
   about one saved run. Do not invent metrics or evidence absent from tool
   results.
