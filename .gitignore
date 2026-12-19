@@ -112,3 +112,4 @@ ucx_log*
 tmp/
 temp/
 .cache/
+.stratum/

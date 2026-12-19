@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import sysconfig
 from pathlib import Path
 
 from .integrations.mlflow_tracing import trace_operation
@@ -89,6 +90,10 @@ def _parser() -> argparse.ArgumentParser:
     artifacts = commands.add_parser("artifacts", help="List artifacts recorded for a session.")
     artifacts.add_argument("--sid")
     artifacts.add_argument("--file")
+
+    commands.add_parser(
+        "skill", help="Print the path to Stratum's bundled agent workflow skill."
+    )
     return parser
 
 
@@ -100,6 +105,18 @@ def _add_drift_thresholds(parser: argparse.ArgumentParser) -> None:
 
 
 def _execute(args: argparse.Namespace) -> dict:
+    if args.command == "skill":
+        relative_path = Path("share/stratum/skills/stratum-ml-workflow/SKILL.md")
+        candidates = (
+            Path(__file__).resolve().parents[1] / "skills/stratum-ml-workflow/SKILL.md",
+            Path(sysconfig.get_path("data")) / relative_path,
+        )
+        for path in candidates:
+            if path.is_file():
+                return {"skill_path": str(path)}
+        return {
+            "error": "Stratum's bundled agent workflow skill is missing from this installation."
+        }
     if args.command == "profile":
         from .data.profiler import run_profile
 

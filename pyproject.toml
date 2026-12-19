@@ -97,5 +97,8 @@ packages = [
 [tool.setuptools.package-dir]
 MLProj = "."
 
+[tool.setuptools.data-files]
+"share/stratum/skills/stratum-ml-workflow" = ["skills/stratum-ml-workflow/SKILL.md"]
+
 [tool.pytest.ini_options]
 pythonpath = [".", ".."]
