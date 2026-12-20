@@ -19,7 +19,7 @@ from sklearn.model_selection import train_test_split
 FEATURES = {features}
 
 def main(csv_path, output_path):
-    df = pd.read_csv(csv_path)
+    df = pd.read_csv(csv_path, sep=None, engine="python")
     X = df[FEATURES].copy()
     y = df[{run["target_col"]!r}]
     X_train, X_test, y_train, y_test = train_test_split(

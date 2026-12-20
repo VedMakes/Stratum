@@ -35,15 +35,17 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
   implying it can drive model choice.
 - If the user only wants a quick description, do not force a modeling workflow.
 
-## Recover And Inspect
+## Start Or Resume
 
-- When a session ID or prior dataset is known, call `stratum_status` first and
-  carry its `sid` forward. Otherwise start with `stratum_profile` using the
-  local CSV path and, when known, the target. Include the user's concise
-  analytical question in the optional `goal` field; this is saved locally as
-  session context, not as a raw conversation transcript. For an existing
-  session, record a material change in the user's question with
-  `stratum_log_event` (`analytical_question`).
+- When resuming and the session ID or exact dataset path is known, call
+  `stratum_status` first and carry its `sid` forward. Status only reads an
+  existing session; it does not create one. If no session exists yet, call
+  `stratum_profile` with the local CSV path and, when known, the target. Include
+  the user's concise analytical question in the optional `goal` field; this is
+  saved locally as session context, not as a raw conversation transcript. Use
+  the returned `sid` for status and later tools. For an existing session,
+  record a material change in the user's question with `stratum_log_event`
+  (`analytical_question`).
 - Use `stratum_audit` for general modeling risks. Add `stratum_leakage_deep`,
   `stratum_label_quality`, `stratum_schema_check`, or `stratum_join_check` when
   the question and data warrant them; these tools have different inputs, so

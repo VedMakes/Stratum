@@ -178,6 +178,14 @@ def test_status_summarises_session_by_sid_or_file(tmp_path):
     assert by_sid["resolved_flags"][0]["user_comment"] == "recorded at signup"
 
 
+def test_status_missing_session_explains_how_to_start(tmp_path):
+    result = run_status(file=str(tmp_path / "new.csv"))
+
+    assert "Session not found" in result["error"]
+    assert "stratum_profile" in result["next_step"]
+    assert "does not create sessions" in result["next_step"]
+
+
 def test_status_uses_training_evaluation_baseline_for_single_run(tmp_path):
     sid = create_session(str(tmp_path / "train.csv"), "target")
     evaluation = {

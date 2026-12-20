@@ -43,13 +43,14 @@ def test_compare_and_export(tmp_path):
     exported = run_export("b", str(output))
     assert Path(exported["script_path"]).exists()
     assert "stratum" not in exported["script"].lower()
+    assert "sep=None, engine=\"python\"" in exported["script"]
     assert "from MLProj import train" in exported["script"]
 
     data = tmp_path / "data.csv"
     pd.DataFrame({
         "x": list(range(20)),
         "target": [0] * 10 + [1] * 10,
-    }).to_csv(data, index=False)
+    }).to_csv(data, index=False, sep=";")
     spec = importlib.util.spec_from_file_location("generated_export", output)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

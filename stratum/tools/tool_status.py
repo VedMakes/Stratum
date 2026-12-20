@@ -243,7 +243,14 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
     if session is None and file:
         session = get_session_by_file(file)
     if session is None:
-        return {"error": "Session not found. Provide sid or a file that has an existing session."}
+        return {
+            "error": "Session not found. Provide a sid or file from an existing session.",
+            "next_step": (
+                "For a new dataset, call stratum_profile with its file path and any known "
+                "target and goal. Then call stratum_status with the returned sid. "
+                "stratum_status does not create sessions."
+            ),
+        }
 
     sid = session["sid"]
     invalidate_assessments(

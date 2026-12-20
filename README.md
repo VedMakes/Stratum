@@ -129,6 +129,9 @@ CLI and data access work. The example is synthetic and intentionally small; it
 is for learning the workflow, not judging model quality. To run the test suite
 as well, install the test extra and execute pytest:
 
+Stratum detects common comma-, semicolon-, tab-, and pipe-delimited CSV files.
+Keep quoted delimiters inside values properly quoted, as required by CSV.
+
 ```bash
 python -m pip install -e ".[stratum,test]"
 python -m pytest
@@ -294,12 +297,13 @@ coordination, not a distributed database or high-availability deployment.
 
 ## Agent Workflow
 
-1. Start with `stratum_status` to recover prior runs, decisions, and current best
-   model for the session. When starting a new session, pass the concise
-   analytical question as `goal` to `stratum_profile`; it is stored locally, not
-   as a conversation transcript.
-2. Profile and contract the dataset with `stratum_profile`.
-3. Audit data risks with `stratum_audit`, `stratum_leakage_deep`,
+1. For a new dataset, start with `stratum_profile` and keep its returned `sid`.
+   Pass the target and concise analytical question as `target` and `goal` when
+   known. The goal is stored locally as session context, not as a conversation
+   transcript. For an existing session, call `stratum_status` with its `sid` or
+   exact dataset path first. Status reads existing sessions and does not create
+   one.
+2. Audit data risks with `stratum_audit`, `stratum_leakage_deep`,
    `stratum_label_quality`, `stratum_join_check`, and `stratum_schema_check`.
    For join lineage, first profile the actual joined CSV, then call
    `stratum_join_check` with the source files plus that session's `sid` and

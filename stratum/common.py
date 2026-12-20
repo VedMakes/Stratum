@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -9,12 +11,33 @@ import numpy as np
 import pandas as pd
 
 
+def _detect_csv_delimiter(sample: str) -> str:
+    candidates = ",;\t|"
+    try:
+        return csv.Sniffer().sniff(sample, delimiters=candidates).delimiter
+    except csv.Error:
+        single_column = True
+        for delimiter in candidates:
+            rows = csv.reader(io.StringIO(sample), delimiter=delimiter)
+            if any(len(row) > 1 for row in rows):
+                single_column = False
+                break
+        if single_column:
+            return ","
+        raise
+
+
 def load_csv(file: str, target: str | None = None) -> tuple[pd.DataFrame | None, dict | None]:
     path = Path(file).expanduser()
     if not path.is_file():
         return None, {"error": f"File not found: {path}"}
     try:
-        df = pd.read_csv(path)
+        with path.open("r", encoding="utf-8-sig", newline="") as source:
+            sample = source.read(65536)
+        delimiter = _detect_csv_delimiter(sample)
+        df = pd.read_csv(path, sep=delimiter)
+    except csv.Error as exc:
+        return None, {"error": f"Unable to infer CSV delimiter for '{path}': {exc}"}
     except Exception as exc:
         return None, {"error": f"Unable to read CSV '{path}': {exc}"}
     if target is not None and target not in df.columns:

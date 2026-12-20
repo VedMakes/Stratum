@@ -17,6 +17,29 @@ def test_profile(binary_csv):
     assert result["target_relationships"][0]["column"] in {"leak", "segment"}
 
 
+def test_profile_detects_delimiter_in_quoted_semicolon_csv(tmp_path):
+    path = tmp_path / "customers.csv"
+    pd.DataFrame({
+        "company": ["Alpha, Inc.", "Beta; Group", "Gamma \"Labs\""],
+        "target": [0, 1, 0],
+    }).to_csv(path, sep=";", index=False)
+
+    result = run_profile(str(path), target="target")
+
+    assert result["shape"] == [3, 2]
+    assert [column["name"] for column in result["columns"]] == ["company", "target"]
+
+
+def test_profile_accepts_single_column_csv_without_delimiter(tmp_path):
+    path = tmp_path / "target.csv"
+    pd.DataFrame({"target": [0, 1, 0]}).to_csv(path, index=False)
+
+    result = run_profile(str(path), target="target")
+
+    assert result["shape"] == [3, 1]
+    assert [column["name"] for column in result["columns"]] == ["target"]
+
+
 def test_profile_detects_datetime_missing_groups_and_quasi_constants(tmp_path):
     rows = 100
     df = pd.DataFrame({
