@@ -57,6 +57,11 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument("--split-id")
     train.add_argument("--metric")
     train.add_argument("--metric-direction")
+    train.add_argument("--exclude-feature", action="append", dest="exclude_features")
+    train.add_argument("--audit-mode", choices=["required", "exploratory"], default="required")
+    train.add_argument("--n-trials", type=int)
+    train.add_argument("--timeout", type=int)
+    train.add_argument("--search-space", help="JSON object of model parameter ranges")
 
     validate = commands.add_parser("validate", help="Evaluate a saved model on labeled CSV data.")
     validate.add_argument("model_id")
@@ -143,9 +148,16 @@ def _execute(args: argparse.Namespace) -> dict:
     if args.command == "train":
         from .tools.tool_train import run_train
 
+        try:
+            search_space = json.loads(args.search_space) if args.search_space else None
+        except json.JSONDecodeError as exc:
+            return {"error": f"Invalid --search-space JSON: {exc}"}
+
         return run_train(
             args.file, args.target, model=args.model, task=args.task, sid=args.sid,
             split_id=args.split_id, metric=args.metric, metric_direction=args.metric_direction,
+            exclude_features=args.exclude_features, audit_mode=args.audit_mode,
+            n_trials=args.n_trials, timeout=args.timeout, search_space=search_space,
         )
     if args.command == "validate":
         from .tools.tool_validate import run_validate

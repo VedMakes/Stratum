@@ -126,6 +126,7 @@ def test_agent_workflow_and_direct_guardrail_bypasses(tmp_path, monkeypatch):
     trained = call("stratum_train", {
         "file": str(data_path), "target": "outcome", "sid": sid,
         "split_id": split["split_id"],
+        "audit_mode": "exploratory",
     })
     assert "error" not in trained
     assert trained["tracking"]["status"] in {"executed", "not_installed"}

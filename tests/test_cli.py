@@ -55,6 +55,33 @@ def test_cli_split_forwards_split_design(tmp_path, capsys):
     assert result["parameters"]["seed"] == 11
 
 
+def test_cli_train_forwards_audit_exclusions_and_tuning(tmp_path, capsys, monkeypatch):
+    import stratum.tools.tool_train as tool_train
+
+    observed = {}
+
+    def fake_train(*args, **kwargs):
+        observed.update(kwargs)
+        return {"model_id": "saved"}
+
+    monkeypatch.setattr(tool_train, "run_train", fake_train)
+    result = main([
+        "train", str(tmp_path / "data.csv"), "--target", "target",
+        "--metric", "f1_macro", "--exclude-feature", "identifier",
+        "--n-trials", "3", "--timeout", "40", "--audit-mode", "exploratory",
+        "--search-space", '{"C":{"type":"float","low":0.1,"high":1.0}}',
+    ])
+
+    assert result == 0
+    assert json.loads(capsys.readouterr().out)["model_id"] == "saved"
+    assert observed["metric"] == "f1_macro"
+    assert observed["exclude_features"] == ["identifier"]
+    assert observed["audit_mode"] == "exploratory"
+    assert observed["n_trials"] == 3
+    assert observed["timeout"] == 40
+    assert observed["search_space"]["C"]["low"] == .1
+
+
 def test_cli_drift_forwards_configured_thresholds(tmp_path, capsys):
     reference, current = tmp_path / "reference.csv", tmp_path / "current.csv"
     pd.DataFrame({"x": range(50)}).to_csv(reference, index=False)

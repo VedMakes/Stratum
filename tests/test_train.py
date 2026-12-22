@@ -98,6 +98,7 @@ def test_train_uses_holdout_and_persists(binary_csv, monkeypatch, tmp_path):
     result = tool_train.run_train(
         str(binary_csv), "target", model="rf", task="auto",
         sid=split["sid"], split_id=split["split_id"], metric="f1", metric_direction="max",
+        audit_mode="exploratory",
     )
     assert "error" not in result
     assert seen["rows"] == split["train_rows"] == 48
@@ -148,7 +149,8 @@ def test_train_uses_holdout_and_persists(binary_csv, monkeypatch, tmp_path):
     assert "Holdout has only" in saved_run["evaluation"]["warnings"][0]
 
     internal = tool_train.run_train(
-        str(binary_csv), "target", model="rf", task="auto", sid=split["sid"]
+        str(binary_csv), "target", model="rf", task="auto", sid=split["sid"],
+        audit_mode="exploratory",
     )
     assert "error" not in internal
     assert internal["split_metadata"]["split_id"] is None
@@ -180,7 +182,8 @@ def test_group_split_training_excludes_group_feature(tmp_path, monkeypatch):
     monkeypatch.setattr(tool_train, "core_policy", lambda: lambda *args, **kwargs: policy)
 
     result = tool_train.run_train(
-        str(path), "target", sid=split["sid"], split_id=split["split_id"]
+        str(path), "target", sid=split["sid"], split_id=split["split_id"],
+        audit_mode="exploratory",
     )
 
     assert "error" not in result
@@ -446,6 +449,7 @@ def test_dynamic_metric_persists_optuna_direction(binary_csv):
         str(binary_csv), "target", model="logistic_regression",
         task="classification", metric="f1_macro", n_trials=1, timeout=30,
         search_space={"C": {"type": "float", "low": 0.1, "high": 1.0}},
+        audit_mode="exploratory",
     )
     assert "error" not in result, result
     saved = get_run(result["model_id"])
@@ -469,6 +473,7 @@ def test_high_confidence_audit_flag_requires_review_or_feature_exclusion(binary_
     })
     blocked = tool_train.run_train(
         str(binary_csv), "target", sid=sid, split_id=split["split_id"],
+        audit_mode="exploratory",
     )
     assert blocked["blocked_flags"][0]["flag_id"] == flag_id
     assert run_status(sid=sid)["pending_flags"][0]["flag_id"] == flag_id
@@ -478,18 +483,33 @@ def test_high_confidence_audit_flag_requires_review_or_feature_exclusion(binary_
     assert reviewed["flag"]["status"] == "approved"
     still_blocked = tool_train.run_train(
         str(binary_csv), "target", sid=sid, split_id=split["split_id"],
+        audit_mode="exploratory",
     )
     assert still_blocked["blocked_flags"][0]["flag_id"] == flag_id
     trained = tool_train.run_train(
         str(binary_csv), "target", sid=sid, split_id=split["split_id"],
         model="logistic_regression", n_trials=1, timeout=30,
-        exclude_features=["customer_id"],
+        exclude_features=["customer_id"], audit_mode="exploratory",
     )
     assert "error" not in trained, trained
     assert "customer_id" not in trained["provenance"]["feature_names"]
     assert trained["training_policy"]["audit"]["status"] == "not_assessed"
     assert trained["training_policy"]["audit"]["excluded_features"] == ["customer_id"]
     assert flag_id in trained["training_policy"]["audit"]["reviewed_flag_ids"]
+    assert any("audit was not assessed" in warning for warning in trained["evaluation"]["warnings"])
+
+
+def test_default_training_audits_and_blocks_strong_leakage(binary_csv):
+    from stratum.session import get_artifacts, get_session_runs
+
+    result = tool_train.run_train(
+        str(binary_csv), "target", model="logistic_regression", n_trials=1,
+    )
+
+    assert result["recommended_action"] == "review_flags_or_exclude_features"
+    assert any(flag["flag_type"] == "leakage" for flag in result["blocked_flags"])
+    assert get_artifacts(result["sid"], kind="audit")
+    assert get_session_runs(result["sid"]) == []
 
 
 def test_inference_timing_reports_method_and_batch_context():

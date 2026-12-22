@@ -48,6 +48,7 @@ TOOL_TRAIN["inputSchema"]["properties"]["metric"]["description"] = (
 )
 TOOL_TRAIN["inputSchema"]["properties"].update({
     "exclude_features": {"type": "array", "items": {"type": "string"}, "description": "Exclude these features from training; useful for approved leakage or ID audit flags"},
+    "audit_mode": {"type": "string", "enum": ["required", "exploratory"], "description": "Default required runs a dataset-bound audit before exploratory training. exploratory skips an absent audit and records not_assessed; use only with an explicit user choice."},
     "search_space": {"type": "object", "description": "Optional model parameter search space keyed by estimator parameter. Values use {type:'int',low,high}, {type:'float',low,high,log?}, or {type:'categorical',choices:[...]}"},
     "n_trials": {"type": "integer", "description": "Optional tuning trial budget (1-500)"},
     "timeout": {"type": "integer", "description": "Optional tuning timeout in seconds (1-3600)"},

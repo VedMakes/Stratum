@@ -157,13 +157,20 @@ this ensures training uses the exact saved partitions:
 
 ```bash
 stratum split examples/churn.csv --target churn --mode stratified --sid PASTE_SID_HERE
-stratum train examples/churn.csv --target churn --model logistic_regression --task classification --sid PASTE_SID_HERE --split-id PASTE_SPLIT_ID_HERE
+stratum train examples/churn.csv --target churn --model logistic_regression --task classification --sid PASTE_SID_HERE --split-id PASTE_SPLIT_ID_HERE --exclude-feature support_calls
 stratum report --sid PASTE_SID_HERE --format html --output session-report.html
 ```
 
 Replace each `PASTE_..._HERE` placeholder with the matching value from the
 previous command's JSON. With only 32 synthetic rows, the holdout is tiny; do
 not interpret its scores as evidence that a model will work on real data.
+The example audit flags `support_calls` because it closely tracks the target
+in this tiny fixture; the command excludes it for the demo. On real data,
+review flagged features with domain knowledge rather than automatically
+dropping them. Training runs a dataset-bound audit if one has not been saved;
+high-confidence leakage/ID flags on selected features block fitting. An
+explicit `--audit-mode exploratory` records `not_assessed` and warns that the
+run may contain unreviewed features.
 
 For monitoring against the immutable training-time feature summary saved with
 the model, use:

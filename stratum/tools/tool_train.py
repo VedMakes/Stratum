@@ -318,7 +318,10 @@ def run_train(
     n_trials: int | None = None,
     timeout: int | None = None,
     exclude_features: list[str] | None = None,
+    audit_mode: str = "required",
 ) -> dict:
+    if audit_mode not in {"required", "exploratory"}:
+        return {"error": "audit_mode must be required or exploratory."}
     if exclude_features is not None and (
         not isinstance(exclude_features, list)
         or any(not isinstance(item, str) for item in exclude_features)
@@ -555,6 +558,21 @@ def run_train(
         feature_columns = [name for name in feature_columns if name not in exclude_features]
     if not feature_columns:
         return {"error": "No model features remain after exclusions."}
+    audit_artifacts = [
+        artifact for artifact in get_artifacts(sid, kind="audit")
+        if (artifact.get("metadata") or {}).get("source_sha256") == file_sha256(file)
+        and (artifact.get("metadata") or {}).get("target") == target
+    ]
+    if not active_spec and audit_mode == "required" and not audit_artifacts:
+        from .tool_audit import run_audit
+
+        audit_result = run_audit(file, target, sid=sid)
+        if "error" in audit_result:
+            return {"error": f"Pre-training audit failed: {audit_result['error']}", "sid": sid}
+        audit_artifacts = [
+            artifact for artifact in get_artifacts(sid, kind="audit")
+            if artifact["artifact_id"] == audit_result["audit_artifact_id"]
+        ]
     flagged = [
         flag for flag in get_flags(sid)
         if flag["flag_type"] in {"leakage", "id_col"}
@@ -568,11 +586,6 @@ def run_train(
             "sid": sid, "blocked_flags": flagged,
             "recommended_action": "review_flags_or_exclude_features",
         }
-    audit_artifacts = [
-        artifact for artifact in get_artifacts(sid, kind="audit")
-        if (artifact.get("metadata") or {}).get("source_sha256") == file_sha256(file)
-        and (artifact.get("metadata") or {}).get("target") == target
-    ]
     X_train = X_train[feature_columns]
     X_test = X_test[feature_columns]
     if selected_task == "classification" and y_train.nunique(dropna=True) < 2:
@@ -685,6 +698,10 @@ def run_train(
             selection_metric=selection_metric,
             selection_direction=selection_direction,
         )
+        if not active_spec and not audit_artifacts:
+            evaluation["warnings"].append(
+                "Pre-training audit was not assessed. This exploratory run may include unreviewed leakage or ID features."
+            )
         if evaluation_reuse_count:
             evaluation["warnings"].append(
                 "This source dataset or exact evaluation rows were used in an earlier evaluation; treat the score as selection evidence, not an untouched final result."
@@ -736,7 +753,10 @@ def run_train(
     )
     training_policy["search_space"] = result_metadata.get("search_space", search_space)
     training_policy["audit"] = {
-        "status": "executed" if audit_artifacts else "not_assessed",
+        "status": "executed" if audit_artifacts else (
+            "assurance_assessed" if active_spec else "not_assessed"
+        ),
+        "mode": audit_mode,
         "artifact_id": audit_artifacts[-1]["artifact_id"] if audit_artifacts else None,
         "excluded_features": list(exclude_features or []),
         "reviewed_flag_ids": [
