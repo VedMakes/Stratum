@@ -266,6 +266,40 @@ def test_experiment_spec_validates_explicit_time_series_plan():
         })
 
 
+def test_session_paths_are_canonical_at_creation(tmp_path, monkeypatch):
+    from stratum.session import get_session_by_file
+
+    monkeypatch.chdir(tmp_path)
+    sid = create_session("relative.csv", "target")
+    assert get_session(sid)["dataset_path"] == str(tmp_path / "relative.csv")
+    assert get_session_by_file("relative.csv")["sid"] == sid
+    assert get_session_by_file(str(tmp_path / "relative.csv"))["sid"] == sid
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    home_sid = create_session("~/home.csv", "target")
+    assert get_session(home_sid)["dataset_path"] == str(tmp_path / "home.csv")
+    assert get_session_by_file("~/home.csv")["sid"] == home_sid
+
+
+def test_session_binding_requires_verified_derived_data(tmp_path):
+    from stratum.session import ensure_session, save_artifact
+    from stratum.data.splitter import file_sha256
+
+    source = tmp_path / "source.csv"
+    derived = tmp_path / "derived.csv"
+    source.write_text("x,target\n1,0\n")
+    derived.write_text("x,extra,target\n1,2,0\n")
+    sid = create_session(str(source), "")
+    assert ensure_session(sid, str(source), "target") == (sid, None)
+    assert get_session(sid)["target_col"] == "target"
+    assert ensure_session(sid, str(source), "other")[1]["error_code"] == "session_binding_mismatch"
+    assert ensure_session(sid, str(derived), "target")[1]["error_code"] == "session_binding_mismatch"
+    save_artifact(sid, "engineered_csv", str(derived), metadata={"sha256": file_sha256(derived)})
+    assert ensure_session(sid, str(derived), "target") == (sid, None)
+    derived.write_text("x,extra,target\n1,99,0\n")
+    assert ensure_session(sid, str(derived), "target")[1]["error_code"] == "session_binding_mismatch"
+
+
 def test_assessment_only_authorizes_training_after_successful_finalization():
     sid = create_session("/tmp/data.csv", "target")
     spec = _spec(sid)

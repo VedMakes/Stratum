@@ -4,12 +4,14 @@ from ..common import json_safe
 from ..session import (
     create_decision,
     get_decisions,
+    get_flags,
     get_journal,
     get_session,
     get_session_by_file,
     get_workflow_blockers,
     log_event,
     resolve_decision,
+    resolve_flag,
 )
 
 
@@ -79,6 +81,22 @@ def run_resolve_decision(decision_id: str, answer: str, comment: str = "") -> di
     return json_safe({"sid": decision["sid"], "decision": decision})
 
 
+def run_resolve_flag(sid: str, flag_id: str, status: str, comment: str) -> dict:
+    if not isinstance(comment, str) or not comment.strip():
+        return {"error": "A user explanation is required to resolve an audit flag."}
+    flag = next((item for item in get_flags(sid) if item["flag_id"] == flag_id), None)
+    if flag is None:
+        return {"error": f"Flag '{flag_id}' was not found in session '{sid}'."}
+    if flag["status"] != "pending":
+        return {"error": f"Flag '{flag_id}' has already been resolved."}
+    try:
+        resolve_flag(flag_id, status, comment)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    resolved = next(item for item in get_flags(sid) if item["flag_id"] == flag_id)
+    return json_safe({"sid": sid, "flag": resolved})
+
+
 def run_log_event(
     sid: str,
     actor: str,
@@ -124,6 +142,20 @@ def run_next_action(sid: str | None = None, file: str | None = None) -> dict:
             "decisions": blocking,
             "safe_actions": ["profile", "schema_check", "label_quality", "report"],
             "blocked_actions": ["train", "export", "predict"],
+        })
+    audit_flags = [
+        flag for flag in get_flags(resolved_sid, status="pending")
+        if flag["flag_type"] in {"leakage", "id_col"}
+        and float(flag["confidence"]) >= .85
+    ]
+    if audit_flags:
+        return json_safe({
+            "sid": resolved_sid,
+            "recommended_action": "review_audit_flags",
+            "reason": "High-confidence leakage or ID findings need review or feature exclusion before training on those columns.",
+            "flags": audit_flags,
+            "safe_actions": ["profile", "schema_check", "resolve_flag", "report"],
+            "blocked_actions": ["train_with_flagged_features"],
         })
     if decisions:
         return json_safe({

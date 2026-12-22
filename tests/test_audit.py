@@ -5,10 +5,16 @@ from stratum.tools.tool_audit import run_audit
 
 
 def test_detects_leak_and_named_id(binary_csv):
+    from stratum.session import get_artifacts
+    from stratum.data.splitter import file_sha256
+
     result = run_audit(str(binary_csv), "target")
     kinds = {(flag["flag_type"], flag["column"]) for flag in result["flags"]}
     assert ("leakage", "leak") in kinds
     assert ("id_col", "customer_id") in kinds
+    artifact = get_artifacts(result["sid"], kind="audit")[-1]
+    assert result["audit_artifact_id"] == artifact["artifact_id"]
+    assert artifact["metadata"]["source_sha256"] == file_sha256(binary_csv)
 
 
 def test_null_threshold_and_clean_continuous_not_id(tmp_path):

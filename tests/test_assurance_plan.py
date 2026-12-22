@@ -9,6 +9,7 @@ import pytest
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score
 
 from stratum.mcp_server import dispatch_tool
+from stratum.assurance import ExperimentSpec
 from stratum.session import get_assurance_records, get_experiment_specs, get_run
 from stratum.tools.tool_profile import run_profile
 
@@ -122,12 +123,24 @@ def test_assurance_plan_rejects_wrong_session_dataset_and_absent_feature(tmp_pat
     }))
     assert "features are absent" in missing_feature["error"]
     unsupported_metric = _spec()
-    unsupported_metric["primary_metric"] = "average_precision"
+    unsupported_metric["primary_metric"] = "not_a_scorer"
     unsupported = asyncio.run(dispatch_tool("stratum_assurance_plan", {
         "file": str(first), "sid": profile["sid"], "spec": unsupported_metric,
     }))
-    assert "model API does not support" in unsupported["error"]
+    assert "Unknown primary_metric" in unsupported["error"]
     assert get_experiment_specs(profile["sid"]) == []
+
+
+def test_assurance_spec_accepts_dynamic_scorer_and_checks_its_direction():
+    spec = _spec()
+    spec["sid"] = "session_dynamic_metric"
+    spec["dataset_fingerprint"] = "sha256:dynamic-metric"
+    spec["primary_metric"] = "f1_macro"
+    assert ExperimentSpec.from_dict(spec).primary_metric == "f1_macro"
+
+    spec["metric_direction"] = "minimize"
+    with pytest.raises(ValueError, match="must be maximize"):
+        ExperimentSpec.from_dict(spec)
 
 
 def test_assurance_plan_rejects_absent_validation_time_column(tmp_path):

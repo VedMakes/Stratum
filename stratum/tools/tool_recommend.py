@@ -54,6 +54,18 @@ def run_recommend(sid: str | None = None, file: str | None = None) -> dict:
             [{"source": "decision", "id": item["decision_id"], "type": item["decision_type"]} for item in blockers],
             requires_user_choice=True,
         ))
+    elif not model_id and status.get("runs"):
+        recommendations.append(_recommendation(
+            "choose_evaluation_scope",
+            "Choose an evaluation scope before selecting a model",
+            "stratum_status",
+            "Saved runs exist, but their evaluation scopes or selected scores do not support a session-wide winner.",
+            "Scores from different datasets, targets, partitions, or objectives cannot establish a predictive winner.",
+            "Choose a verified comparison group matching the intended use, or collect the missing evaluation evidence.",
+            [{"source": "session", "id": status["sid"], "field": "comparison_groups",
+              "value": status.get("comparison_groups", [])}],
+            requires_user_choice=True,
+        ))
     elif not model_id:
         return json_safe({
             "sid": status["sid"],

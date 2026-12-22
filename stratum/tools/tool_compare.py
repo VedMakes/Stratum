@@ -3,9 +3,14 @@ from __future__ import annotations
 from numbers import Real
 
 from ..session import get_artifacts, get_run
+from ..scoring import validated_metric_result
 
 
-def _primary(run: dict) -> tuple[str, float, str]:
+def _primary(run: dict) -> tuple[str | None, float | None, str]:
+    return validated_metric_result(*_recorded_primary(run))
+
+
+def _recorded_primary(run: dict) -> tuple[str | None, float | None, str]:
     metrics = run["metrics"]
     selection = (run.get("training_policy") or {}).get("selection") or {}
     selected = selection.get("metric")
@@ -13,9 +18,11 @@ def _primary(run: dict) -> tuple[str, float, str]:
     if selected_key in metrics:
         return (
             selected_key,
-            float(metrics[selected_key]),
+            metrics[selected_key],
             selection.get("direction") or run.get("metric_direction") or "maximize",
         )
+    if selected:
+        return selected_key, None, selection.get("direction") or "maximize"
     if run["task"] == "regression":
         name = "rmse" if "rmse" in metrics else next(iter(metrics))
         return name, float(metrics[name]), "minimize"
@@ -37,10 +44,13 @@ def _comparability(a: dict, b: dict, metric_a: str, metric_b: str,
     split_b = b.get("split_metadata") or provenance_b.get("split") or {}
     test_a = split_a.get("test_row_fingerprint")
     test_b = split_b.get("test_row_fingerprint")
+    train_a = split_a.get("train_row_fingerprint")
+    train_b = split_b.get("train_row_fingerprint")
     checks = {
         "same_dataset": bool(data_a and data_b and data_a == data_b),
         "same_target": bool(target_a and target_b and target_a == target_b),
         "same_holdout": bool(test_a and test_b and test_a == test_b),
+        "same_training_partition": bool(train_a and train_b and train_a == train_b),
         "same_task": bool(a.get("task") and b.get("task") and a["task"] == b["task"]),
         "same_primary_metric": metric_a == metric_b and direction_a == direction_b,
     }
@@ -59,6 +69,9 @@ def run_compare(model_id_a: str, model_id_b: str, sid: str | None = None) -> dic
     metric_a, value_a, direction_a = _primary(a)
     metric_b, value_b, direction_b = _primary(b)
     comparability = _comparability(a, b, metric_a, metric_b, direction_a, direction_b)
+    if value_a is None or value_b is None:
+        comparability["comparable"] = False
+        comparability["reasons"].append("selected_metric_unavailable")
     common_metrics = set(a["metrics"]) & set(b["metrics"])
     descriptive_deltas = {
         name: float(b["metrics"][name]) - float(a["metrics"][name])

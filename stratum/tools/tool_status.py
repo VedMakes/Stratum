@@ -4,6 +4,7 @@ from pathlib import Path
 
 from ..assurance import ASSURANCE_POLICY_VERSION
 from ..common import json_safe
+from ..scoring import validated_metric_result
 from ..data.splitter import file_sha256
 from ..integrations import PROVIDER_CAPABILITIES
 from ..assurance_runtime import assessment_runtime_mismatches
@@ -15,6 +16,7 @@ from ..session import (
     get_evaluation_uses,
     get_journal,
     get_resolved_flags,
+    get_flags,
     get_session,
     get_session_by_file,
     get_session_runs,
@@ -25,6 +27,10 @@ from ..session import (
 
 
 def _primary_metric(run: dict) -> tuple[str | None, float | None, str]:
+    return validated_metric_result(*_recorded_primary_metric(run))
+
+
+def _recorded_primary_metric(run: dict) -> tuple[str | None, float | None, str]:
     metrics = run.get("metrics") or {}
     if not metrics:
         return None, None, run.get("metric_direction") or "maximize"
@@ -34,9 +40,11 @@ def _primary_metric(run: dict) -> tuple[str | None, float | None, str]:
     if selected_key in metrics:
         return (
             selected_key,
-            float(metrics[selected_key]),
+            metrics[selected_key],
             selection.get("direction") or run.get("metric_direction") or "maximize",
         )
+    if selected:
+        return selected_key, None, selection.get("direction") or "maximize"
     if run.get("task") == "regression":
         for name in ("rmse", "mae", "mse", "r2"):
             if name in metrics:
@@ -55,20 +63,48 @@ def _best_run(runs: list[dict]) -> dict | None:
         metric, value, direction = _primary_metric(run)
         if metric is not None and value is not None:
             scored.append((run, metric, value, direction))
-    if not scored:
-        return runs[-1] if runs else None
-    latest_metric, _, latest_direction = _primary_metric(scored[-1][0])
-    current_objective = (latest_metric, latest_direction)
-    comparable = [
-        (run, value, direction)
-        for run, metric, value, direction in scored
-        if (metric, direction) == current_objective
-    ]
-    if not comparable:
-        comparable = [(scored[-1][0], scored[-1][2], scored[-1][3])]
-    return sorted(
-        comparable, key=lambda item: item[1], reverse=current_objective[1] == "maximize"
-    )[0][0]
+    if not scored or len(scored) != len(runs):
+        return None
+    if len(runs) > 1:
+        scope = _ranking_scope(runs[0])
+        if scope is None or any(_ranking_scope(run) != scope for run in runs[1:]):
+            return None
+    return sorted(scored, key=lambda item: item[2], reverse=scored[0][3] == "maximize")[0][0]
+
+
+def _ranking_scope(run: dict) -> tuple | None:
+    provenance = run.get("provenance") or {}
+    split = run.get("split_metadata") or {}
+    metric, score, direction = _primary_metric(run)
+    scope = (
+        (provenance.get("dataset") or {}).get("sha256"),
+        run.get("target_col"), run.get("task"),
+        split.get("train_row_fingerprint"), split.get("test_row_fingerprint"),
+        metric, direction,
+    )
+    return scope if all(scope) and score is not None else None
+
+
+def _comparison_groups(runs: list[dict]) -> list[dict]:
+    groups = {}
+    for index, run in enumerate(runs):
+        scope = _ranking_scope(run)
+        groups.setdefault(scope or ("unverified", index), []).append(run)
+    result = []
+    for members in groups.values():
+        scope = _ranking_scope(members[0])
+        verified = scope is not None
+        best = _best_run(members) if verified else None
+        result.append({
+            "model_ids": [run["model_id"] for run in members],
+            "best_model": best["model_id"] if best else None,
+            "scope_verified": verified,
+            "scope": dict(zip((
+                "dataset_sha256", "target", "task", "train_row_fingerprint",
+                "test_row_fingerprint", "metric", "direction",
+            ), scope)) if scope else None,
+        })
+    return result
 
 
 def _engineered_features(artifacts: list[dict]) -> list[str]:
@@ -280,16 +316,6 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
     baseline_value = baseline_metrics.get(best_metric) if best_metric else None
     baseline_source = "evaluation_baseline" if baseline_value is not None else None
 
-    if baseline_value is None:
-        prior_runs = [run for run in runs if run.get("model_id") != (best or {}).get("model_id")]
-        baseline = prior_runs[0] if prior_runs else None
-        baseline_metric, baseline_value, _ = (
-            _primary_metric(baseline) if baseline else (None, None, "maximize")
-        )
-        if baseline_metric != best_metric:
-            baseline_value = None
-        elif baseline is not None:
-            baseline_source = "prior_run"
     comparable = best_metric is not None and best_value is not None and baseline_value is not None
     improvement = None
     if comparable:
@@ -338,7 +364,9 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
         "question_history": list(reversed(get_journal(sid, event_type="analytical_question", limit=100))),
         "runs": compact_runs,
         "best_model": best["model_id"] if best else None,
+        "comparison_groups": _comparison_groups(runs),
         "resolved_flags": get_resolved_flags(sid),
+        "pending_flags": get_flags(sid, status="pending"),
         "pending_decisions": get_decisions(sid, status="pending"),
         "blocking_decisions": get_workflow_blockers(sid),
         "recent_journal": get_journal(sid, limit=10),

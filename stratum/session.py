@@ -548,6 +548,7 @@ def get_assurance_records(sid: str, db_path: str | Path | None = None) -> dict:
 def create_session(
     dataset_path: str, target_col: str, goal: str = "", db_path: str | Path | None = None
 ) -> str:
+    dataset_path = str(Path(dataset_path).expanduser().resolve()) if dataset_path else ""
     sid = uuid.uuid4().hex[:12]
     with _connect(db_path) as conn:
         conn.execute(
@@ -580,7 +581,7 @@ def get_session_by_file(file: str, db_path: str | Path | None = None) -> dict | 
     path = str(Path(file).expanduser().resolve())
     with _connect(db_path) as conn:
         row = conn.execute(
-            "SELECT * FROM sessions WHERE dataset_path = ? ORDER BY created_at DESC LIMIT 1",
+            "SELECT * FROM sessions WHERE dataset_path = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (path,),
         ).fetchone()
     return dict(row) if row else None
@@ -590,8 +591,39 @@ def ensure_session(
     sid: str | None, dataset_path: str = "", target_col: str = "", goal: str = ""
 ) -> tuple[str | None, dict | None]:
     if sid:
-        if get_session(sid) is None:
+        session = get_session(sid)
+        if session is None:
             return None, {"error": f"Session '{sid}' not found. Omit sid to create a new session."}
+        if target_col and session.get("target_col") and target_col != session["target_col"]:
+            return None, {"error": "Session target does not match the requested target.",
+                          "error_code": "session_binding_mismatch"}
+        if dataset_path:
+            requested = str(Path(dataset_path).expanduser().resolve())
+            original = session.get("dataset_path")
+            original = str(Path(original).expanduser().resolve()) if original else ""
+            if requested != original:
+                from .data.splitter import file_sha256
+
+                matching = [
+                    artifact for artifact in get_artifacts(sid, kind="engineered_csv")
+                    if str(Path(artifact["path"]).expanduser().resolve()) == requested
+                    and (artifact.get("metadata") or {}).get("sha256")
+                ]
+                try:
+                    verified = bool(matching) and any(
+                        artifact["metadata"]["sha256"] == file_sha256(requested)
+                        for artifact in matching
+                    )
+                except OSError:
+                    verified = False
+                if not verified:
+                    return None, {
+                        "error": "Dataset does not match this session or a verified engineered artifact. Create a new session for unrelated data.",
+                        "error_code": "session_binding_mismatch",
+                    }
+        if target_col and not session.get("target_col"):
+            with _connect() as conn:
+                conn.execute("UPDATE sessions SET target_col=? WHERE sid=?", (target_col, sid))
         return sid, None
     return create_session(dataset_path, target_col, goal), None
 

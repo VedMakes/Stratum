@@ -54,14 +54,21 @@ class ExperimentSpec:
             if self.task == "classification" else
             {"mse": "minimize", "mae": "minimize", "rmse": "minimize", "r2": "maximize"}
         )
-        if self.primary_metric not in metric_directions:
+        expected_direction = metric_directions.get(self.primary_metric)
+        if expected_direction is None:
+            from sklearn.metrics import get_scorer
+
+            try:
+                scorer = get_scorer(self.primary_metric)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Unknown primary_metric '{self.primary_metric}'. Use a supported model metric "
+                    "or an installed scikit-learn scorer name."
+                ) from exc
+            expected_direction = "maximize" if scorer._sign > 0 else "minimize"
+        if self.metric_direction != expected_direction:
             raise ValueError(
-                f"primary_metric must be one of {sorted(metric_directions)} for {self.task}; "
-                "the configured model API does not support the requested metric."
-            )
-        if self.metric_direction != metric_directions[self.primary_metric]:
-            raise ValueError(
-                f"metric_direction for {self.primary_metric} must be {metric_directions[self.primary_metric]}"
+                f"metric_direction for {self.primary_metric} must be {expected_direction}"
             )
         if not isinstance(self.feature_availability, dict) or not isinstance(self.split_policy, dict):
             raise ValueError("feature_availability and split_policy must be objects")

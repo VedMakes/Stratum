@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from sklearn.dummy import DummyClassifier, DummyRegressor
+from sklearn.metrics import get_scorer
 from sklearn.model_selection import GroupKFold, TimeSeriesSplit, train_test_split
 from sklearn.tree import DecisionTreeClassifier, export_text
 
@@ -80,6 +81,7 @@ from ..session import (
     get_artifacts,
     get_assurance_records,
     get_decisions,
+    get_flags,
     get_experiment_specs,
     get_session_by_file,
     get_workflow_blockers,
@@ -90,6 +92,9 @@ from ..session import (
 )
 from ..provenance import artifact_record, build_run_provenance
 from ..assurance import ASSURANCE_POLICY_VERSION, EvaluationUse
+
+MAX_TUNING_TRIALS = 500
+MAX_TUNING_TIMEOUT_SECONDS = 3600
 
 
 def _error_summary(result, X_test: pd.DataFrame, y_test: pd.Series, task: str) -> str:
@@ -232,6 +237,12 @@ def _baseline_evaluation(
     direction = selection_direction or (
         "maximize" if task == "classification" or metric == "r2" else "minimize"
     )
+    if metric not in baseline_metrics and selected_metric != "f1":
+        scorer = get_scorer(selected_metric)
+        signed_baseline_score = float(scorer(dummy, np.zeros((len(y_test), 1)), np.asarray(y_test)))
+        baseline_metrics[metric] = (
+            -signed_baseline_score if scorer._sign < 0 else signed_baseline_score
+        )
     if metric not in model_metrics or metric not in baseline_metrics:
         comparison = {
             "metric": metric,
@@ -303,7 +314,30 @@ def run_train(
     experiment_id: str | None = None,
     metric: str | None = None,
     metric_direction: str | None = None,
+    search_space: dict | None = None,
+    n_trials: int | None = None,
+    timeout: int | None = None,
+    exclude_features: list[str] | None = None,
 ) -> dict:
+    if exclude_features is not None and (
+        not isinstance(exclude_features, list)
+        or any(not isinstance(item, str) for item in exclude_features)
+    ):
+        return {"error": "exclude_features must be a list of column names."}
+    if n_trials is not None and (
+        type(n_trials) is not int or not 1 <= n_trials <= MAX_TUNING_TRIALS
+    ):
+        return {"error": f"n_trials must be an integer from 1 to {MAX_TUNING_TRIALS}."}
+    if timeout is not None and (
+        type(timeout) is not int or not 1 <= timeout <= MAX_TUNING_TIMEOUT_SECONDS
+    ):
+        return {
+            "error": (
+                f"timeout must be an integer from 1 to {MAX_TUNING_TIMEOUT_SECONDS} seconds."
+            )
+        }
+    if search_space is not None and not isinstance(search_space, dict):
+        return {"error": "search_space must be a JSON object keyed by model parameter name."}
     df, error = load_csv(file, target)
     if error:
         return error
@@ -501,6 +535,8 @@ def run_train(
             return {"error": str(exc)}
     selected_task = policy.task
     selected_model = policy.model
+    resolved_n_trials = policy.n_trials if n_trials is None else n_trials
+    resolved_timeout = policy.timeout if timeout is None else timeout
     feature_columns = list(X_train.columns)
     if active_spec:
         confirmed = {
@@ -512,6 +548,33 @@ def run_train(
             return {"error": "Assurance specification has no confirmed model features.", "sid": sid}
         X_train = X_train[feature_columns]
         X_test = X_test[feature_columns]
+    if exclude_features:
+        missing_exclusions = sorted(set(exclude_features) - set(feature_columns))
+        if missing_exclusions:
+            return {"error": f"Excluded features are not in the selected feature set: {missing_exclusions}"}
+        feature_columns = [name for name in feature_columns if name not in exclude_features]
+    if not feature_columns:
+        return {"error": "No model features remain after exclusions."}
+    flagged = [
+        flag for flag in get_flags(sid)
+        if flag["flag_type"] in {"leakage", "id_col"}
+        and flag["column_name"] in feature_columns
+        and float(flag["confidence"]) >= .85
+        and flag["status"] != "rejected"
+    ]
+    if flagged:
+        return {
+            "error": "Training is blocked by high-confidence audit flags on selected features.",
+            "sid": sid, "blocked_flags": flagged,
+            "recommended_action": "review_flags_or_exclude_features",
+        }
+    audit_artifacts = [
+        artifact for artifact in get_artifacts(sid, kind="audit")
+        if (artifact.get("metadata") or {}).get("source_sha256") == file_sha256(file)
+        and (artifact.get("metadata") or {}).get("target") == target
+    ]
+    X_train = X_train[feature_columns]
+    X_test = X_test[feature_columns]
     if selected_task == "classification" and y_train.nunique(dropna=True) < 2:
         return {"error": "Training split must contain at least two target classes."}
     cv_splitter = None
@@ -573,13 +636,14 @@ def run_train(
             selected_task, selected_model, X_train, y_train,
             tune=True,
             preset=policy.preset,
-            n_trials=policy.n_trials,
-            timeout=policy.timeout,
+            n_trials=resolved_n_trials,
+            timeout=resolved_timeout,
             crossval=policy.crossval or cv_splitter is not None,
             cv_splitter=cv_splitter,
             cv_groups=cv_groups,
             metric=metric,
             metric_direction=metric_direction,
+            search_space=search_space,
         )
         training_wall_seconds = time.perf_counter() - training_started
         model_id = f"run_{uuid.uuid4().hex[:12]}"
@@ -598,7 +662,7 @@ def run_train(
         evaluation_use_recorded = True
         metrics = result.evaluate(X_test, y_test)
         direction = (
-            str(result.study.direction).lower().split(".")[-1]
+            result.study.direction.name.lower()
             if result.study is not None else ("minimize" if selected_task == "regression" else "maximize")
         )
         selection_metric = metric or ("accuracy" if selected_task == "classification" else "rmse")
@@ -613,6 +677,9 @@ def run_train(
             "f1": "maximize", "roc_auc": "maximize",
             "rmse": "minimize", "mse": "minimize", "mae": "minimize", "r2": "maximize",
         }.get(selection_metric, direction)
+        metric_key = {"f1": "f1_weighted"}.get(selection_metric, selection_metric)
+        if metric_key not in metrics:
+            metrics[metric_key] = float(result.score(X_test, y_test))
         evaluation = _baseline_evaluation(
             selected_task, y_train, y_test, metrics,
             selection_metric=selection_metric,
@@ -661,6 +728,23 @@ def run_train(
     result.save(artifact_path)
     top5 = result.summarize_trials()
     training_policy = policy.to_dict()
+    training_policy["n_trials"] = resolved_n_trials
+    training_policy["timeout"] = resolved_timeout
+    result_metadata = getattr(result, "metadata", {}) or {}
+    training_policy["search_space_source"] = result_metadata.get(
+        "search_space_source", "custom" if search_space is not None else "model_default"
+    )
+    training_policy["search_space"] = result_metadata.get("search_space", search_space)
+    training_policy["audit"] = {
+        "status": "executed" if audit_artifacts else "not_assessed",
+        "artifact_id": audit_artifacts[-1]["artifact_id"] if audit_artifacts else None,
+        "excluded_features": list(exclude_features or []),
+        "reviewed_flag_ids": [
+            flag["flag_id"] for flag in get_flags(sid)
+            if flag["column_name"] in (set(feature_columns) | set(exclude_features or []))
+            and flag["status"] != "pending"
+        ],
+    }
     training_policy["selection"] = {
         "metric": selection_metric,
         "direction": selection_direction,

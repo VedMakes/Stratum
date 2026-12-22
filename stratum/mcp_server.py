@@ -24,6 +24,7 @@ from .tools.tool_decisions import (
     run_log_event,
     run_next_action,
     run_resolve_decision,
+    run_resolve_flag,
 )
 from .tools.tool_drift import run_drift
 from .tools.tool_drift_current import run_drift_current
@@ -68,6 +69,7 @@ HANDLERS = {
     "stratum_create_decision": run_create_decision,
     "stratum_decisions": run_decisions,
     "stratum_resolve_decision": run_resolve_decision,
+    "stratum_resolve_flag": run_resolve_flag,
     "stratum_log_event": run_log_event,
     "stratum_journal": run_journal,
     "stratum_next_action": run_next_action,
@@ -155,7 +157,7 @@ async def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> d
 
 def create_server():
     from mcp.server import Server
-    from mcp.types import TextContent, Tool
+    from mcp.types import CallToolResult, TextContent, Tool
 
     server = Server("stratum-mcp")
 
@@ -166,7 +168,12 @@ def create_server():
     @server.call_tool()
     async def call_tool(name: str, arguments: dict):
         result = await dispatch_tool(name, arguments)
-        return [TextContent(type="text", text=json.dumps(result, indent=2, default=str))]
+        serialized = json.dumps(result, default=str)
+        return CallToolResult(
+            content=[TextContent(type="text", text=serialized)],
+            structuredContent=json.loads(serialized),
+            isError="error" in result,
+        )
 
     return server
 

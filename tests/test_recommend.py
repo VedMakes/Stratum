@@ -58,6 +58,23 @@ def test_recommendations_cite_saved_evidence_and_do_not_choose_or_train(tmp_path
     assert "experiment_recommendations" in run_report(sid=sid)["diagnostics"]
 
 
+def test_multiple_unverified_runs_require_scope_choice(tmp_path):
+    source = tmp_path / "source.csv"
+    sid = create_session(str(source), "target")
+    _save_run(tmp_path, sid, "first")
+    _save_run(tmp_path, sid, "second")
+
+    result = run_recommend(sid=sid)
+
+    assert result["best_model"] is None
+    recommendation = result["recommendations"][0]
+    assert recommendation["recommendation_id"] == "choose_evaluation_scope"
+    assert recommendation["requires_user_choice"] is True
+    assert len(recommendation["evidence"][0]["value"]) == 2
+    assert len(get_session_runs(sid)) == 2
+    assert get_decisions(sid, status=None) == []
+
+
 def test_blocking_decisions_take_priority_over_experiments(tmp_path):
     data = tmp_path / "source.csv"
     data.write_text("x,target\n1,0\n2,1\n", encoding="utf-8")

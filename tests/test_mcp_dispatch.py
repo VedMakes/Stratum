@@ -145,7 +145,9 @@ def test_stdio_subprocess_calls_tools_and_persists_session(tmp_path):
     def structured_content(result):
         assert not result.isError
         assert result.content and result.content[0].type == "text"
-        return json.loads(result.content[0].text)
+        payload = json.loads(result.content[0].text)
+        assert result.structuredContent == payload
+        return payload
 
     async def exercise():
         command = Path(sys.executable).with_name("stratum-mcp")
@@ -186,5 +188,16 @@ def test_stdio_subprocess_calls_tools_and_persists_session(tmp_path):
                 ))
                 assert status["sid"] == profiled["sid"]
                 assert status["dataset"] == dataset.name
+
+                for tool_name, arguments in (
+                    ("stratum_status", {"sid": "missing-session"}),
+                    ("stratum_profile", {"file": str(tmp_path / "absent.csv")}),
+                ):
+                    failed = await asyncio.wait_for(
+                        session.call_tool(tool_name, arguments), timeout=30,
+                    )
+                    assert failed.isError
+                    assert failed.structuredContent["error"]
+                    assert json.loads(failed.content[0].text) == failed.structuredContent
 
     asyncio.run(exercise())

@@ -420,6 +420,78 @@ def test_baseline_comparison_uses_selected_metric_without_substitution():
     assert "improvement" not in unavailable["comparison"]
 
 
+def test_baseline_comparison_computes_dynamic_scorer_on_both_models():
+    from sklearn.metrics import f1_score
+
+    y_train = pd.Series([0] * 60 + [1] * 20)
+    y_test = pd.Series([0, 0, 0, 1, 1, 1])
+    predictions = np.array([0, 0, 1, 0, 1, 1])
+    model_macro_f1 = f1_score(y_test, predictions, average="macro")
+    evaluation = _baseline_evaluation(
+        "classification", y_train, y_test,
+        {"f1_macro": model_macro_f1},
+        selection_metric="f1_macro", selection_direction="maximize",
+    )
+
+    expected_baseline = f1_score(y_test, np.zeros(len(y_test), dtype=int), average="macro")
+    assert evaluation["comparison"]["metric"] == "f1_macro"
+    assert evaluation["comparison"]["model_score"] == model_macro_f1
+    assert evaluation["comparison"]["baseline_score"] == expected_baseline
+
+
+def test_dynamic_metric_persists_optuna_direction(binary_csv):
+    from stratum.session import get_run
+
+    result = tool_train.run_train(
+        str(binary_csv), "target", model="logistic_regression",
+        task="classification", metric="f1_macro", n_trials=1, timeout=30,
+        search_space={"C": {"type": "float", "low": 0.1, "high": 1.0}},
+    )
+    assert "error" not in result, result
+    saved = get_run(result["model_id"])
+    assert saved["training_policy"]["selection"]["direction"] == "maximize"
+    assert saved["evaluation"]["comparison"]["direction"] == "maximize"
+    comparison = saved["evaluation"]["comparison"]
+    assert comparison["improvement"] == comparison["model_score"] - comparison["baseline_score"]
+
+
+def test_high_confidence_audit_flag_requires_review_or_feature_exclusion(binary_csv):
+    from stratum.session import save_flag
+    from stratum.tools.tool_decisions import run_resolve_flag
+    from stratum.tools.tool_decisions import run_next_action
+    from stratum.tools.tool_status import run_status
+
+    split = run_split(str(binary_csv), "target", mode="stratified")
+    sid = split["sid"]
+    flag_id = save_flag(sid, {
+        "flag_type": "id_col", "column": "customer_id", "confidence": .99,
+        "reasoning": "ID-like feature needs review.",
+    })
+    blocked = tool_train.run_train(
+        str(binary_csv), "target", sid=sid, split_id=split["split_id"],
+    )
+    assert blocked["blocked_flags"][0]["flag_id"] == flag_id
+    assert run_status(sid=sid)["pending_flags"][0]["flag_id"] == flag_id
+    assert run_next_action(sid=sid)["recommended_action"] == "review_audit_flags"
+    assert "error" in run_resolve_flag(sid, flag_id, "approved", "")
+    reviewed = run_resolve_flag(sid, flag_id, "approved", "Exclude this ID from model inputs.")
+    assert reviewed["flag"]["status"] == "approved"
+    still_blocked = tool_train.run_train(
+        str(binary_csv), "target", sid=sid, split_id=split["split_id"],
+    )
+    assert still_blocked["blocked_flags"][0]["flag_id"] == flag_id
+    trained = tool_train.run_train(
+        str(binary_csv), "target", sid=sid, split_id=split["split_id"],
+        model="logistic_regression", n_trials=1, timeout=30,
+        exclude_features=["customer_id"],
+    )
+    assert "error" not in trained, trained
+    assert "customer_id" not in trained["provenance"]["feature_names"]
+    assert trained["training_policy"]["audit"]["status"] == "not_assessed"
+    assert trained["training_policy"]["audit"]["excluded_features"] == ["customer_id"]
+    assert flag_id in trained["training_policy"]["audit"]["reviewed_flag_ids"]
+
+
 def test_inference_timing_reports_method_and_batch_context():
     from stratum.tools.eval_common import inference_timing
 

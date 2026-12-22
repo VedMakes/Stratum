@@ -590,29 +590,44 @@ You can override the preset:
 ```python
 result = train(
     "classification",
-    "lightgbm",
+    "logistic_regression",
     X_train,
     y_train,
     tune=True,
     n_trials=100,
     timeout=1800,
     crossval=True,
-    metric="f1",
+    metric="f1_macro",
+    search_space={
+        "C": {"type": "float", "low": 0.01, "high": 10.0, "log": True},
+        "solver": {"type": "categorical", "choices": ["lbfgs", "liblinear"]},
+    },
 )
 ```
+
+When supplied, `search_space` replaces the selected model's default parameter
+space and is validated against that estimator's parameters. Dimensions are
+`int` (`low`, `high`), `float` (`low`, `high`, optional `log`), or
+`categorical` (`choices`). Leave it out to use the model's default search
+space. `n_trials` and `timeout` remain independently adjustable.
 
 `result.evaluate(X, y)` returns aggregate and per-class classification metrics.
 When probabilities are available it also reports ROC-AUC, binary PR-AUC
 (average precision, with the positive class identified in the metrics), and
 Brier score. Regression evaluation reports MAE, RMSE, MSE, and R-squared.
 
-Built-in selection metrics include `accuracy`, `balanced_accuracy`, `f1`, and
-`roc_auc` for classification, and `rmse`, `mse`, `mae`, and `r2` for
-regression. The model-versus-baseline comparison uses the selected objective;
-if that metric is unavailable on the holdout, the comparison is marked
-`not_assessed` rather than substituted with another metric. Custom metrics are
-supported by passing a callable with `metric_direction="minimize"` or
-`metric_direction="maximize"`.
+The `metric` argument accepts the model API's named metrics and installed
+scikit-learn scorer names, resolved dynamically rather than through a fixed
+MCP menu. For example, use `metric="f1_macro"` when macro-averaged F1 is the
+selection objective; scorer direction is inferred and a contradictory explicit
+direction is rejected. Unknown scorers fail with the available installed
+names, and a scorer that cannot evaluate the chosen task fails training with
+the underlying metric error. For compatibility, Stratum's legacy `metric="f1"`
+means weighted F1. The selected objective is used for tuning, holdout reporting,
+and the featureless-baseline comparison. If its value cannot be computed on the
+holdout, the comparison is marked `not_assessed` rather than substituted with
+another metric. Custom callables remain available in the Python API with an
+explicit `metric_direction`.
 
 For imbalanced classification, pass `use_smote=True`. Resampling runs inside
 the model pipeline after fold-specific imputation and encoding, so CV validation

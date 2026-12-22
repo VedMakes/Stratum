@@ -9,6 +9,7 @@ from ..data.splitter import file_sha256, rowset_fingerprint
 from ..session import (
     finalize_evaluation_use, get_candidate_freeze, save_artifact, save_evaluation_use,
 )
+from ..scoring import resolve_scorer, score_estimator
 from .tool_freeze_candidate import _candidate_fingerprint
 from .eval_common import (
     calibration_bins,
@@ -51,6 +52,16 @@ def run_validate(
     evaluation_fingerprint = rowset_fingerprint(df[list(run.get("feature_names") or []) + [resolved_target]])
     if purpose == "final" and dataset_fingerprint == frozen["dataset_fingerprint"]:
         return {"error": "Final evaluation data must be independent of the candidate's training dataset."}
+    selection = (run.get("training_policy") or {}).get("selection") or {}
+    selection_metric = selection.get("metric")
+    if selection_metric:
+        try:
+            resolve_scorer(selection_metric)
+        except ValueError as exc:
+            return {
+                "error": f"Saved selection metric cannot be evaluated: {exc}",
+                "evaluation_status": "not_started",
+            }
     use = EvaluationUse(
         use_id=f"eval_{uuid.uuid4().hex[:12]}", sid=run["sid"], model_id=model_id,
         dataset_fingerprint=dataset_fingerprint, evaluation_fingerprint=evaluation_fingerprint,
@@ -70,6 +81,11 @@ def run_validate(
             run["task"], y, predictions, scores,
             class_labels=getattr(estimator, "classes_", None),
         )
+        if selection_metric:
+            metric_name, metric_value, _ = score_estimator(
+                estimator, X, y, selection_metric
+            )
+            metrics[metric_name] = metric_value
     except Exception as exc:
         finalize_evaluation_use(run["sid"], use.use_id, "failed")
         return {"error": f"Validation failed: {type(exc).__name__}: {exc}"}
@@ -86,6 +102,7 @@ def run_validate(
         "model_id": model_id,
         "rows_evaluated": len(df),
         "metrics": metrics,
+        "selection_metric": selection_metric,
         "target": resolved_target,
         "warnings": result_warnings + list(run.get("integrity_warnings", [])),
         "evaluation_use": {"use_id": use.use_id, "purpose": purpose, "prior_uses": prior_uses},

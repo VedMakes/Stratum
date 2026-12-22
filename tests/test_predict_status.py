@@ -54,7 +54,7 @@ def test_status_ranks_runs_by_latest_saved_selection_objective():
 
     assert _primary_metric(f1_run) == ("f1_weighted", .8, "maximize")
     assert _primary_metric(balanced_accuracy_run) == ("balanced_accuracy", .71, "maximize")
-    assert _best_run([accuracy_run, f1_run]) is f1_run
+    assert _best_run([accuracy_run, f1_run]) is None
 
 
 def _save_model_run(tmp_path, sid, model_id, accuracy, evaluation=None):
@@ -75,6 +75,42 @@ def _save_model_run(tmp_path, sid, model_id, accuracy, evaluation=None):
         "split_metadata": {"split_id": "split_saved", "strategy": "group"},
     })
     return artifact_path
+
+
+def test_best_run_requires_same_evaluation_scope():
+    from copy import deepcopy
+
+    first = {
+        "model_id": "first", "metrics": {"accuracy": .9},
+        "task": "classification", "target_col": "target",
+        "provenance": {"dataset": {"sha256": "dataset"}},
+        "split_metadata": {"train_row_fingerprint": "train", "test_row_fingerprint": "test"},
+        "training_policy": {"selection": {"metric": "accuracy", "direction": "maximize"}},
+    }
+    second = deepcopy(first)
+    second["model_id"] = "second"
+    second["metrics"]["accuracy"] = .7
+    assert _best_run([first, second]) is first
+    second["split_metadata"]["test_row_fingerprint"] = "future-test"
+    assert _best_run([first, second]) is None
+
+
+def test_ranking_normalizes_old_directions_and_withholds_invalid_scores():
+    from stratum.tools.tool_compare import _primary
+
+    for resolve in (_primary, _primary_metric):
+        run = {
+            "metrics": {"f1_macro": .7}, "task": "classification",
+            "training_policy": {"selection": {"metric": "f1_macro", "direction": "2"}},
+        }
+        assert resolve(run) == ("f1_macro", .7, "maximize")
+        run["training_policy"]["selection"]["direction"] = "unknown"
+        assert resolve(run)[1] is None
+        run["training_policy"]["selection"]["direction"] = "maximize"
+        for value in (None, "invalid", True, float("nan"), float("inf"), -float("inf")):
+            run["metrics"]["f1_macro"] = value
+            assert resolve(run)[1] is None
+            assert _best_run([run]) is None
 
 
 def test_predict_scores_rows_and_writes_output(tmp_path):
@@ -167,11 +203,12 @@ def test_status_summarises_session_by_sid_or_file(tmp_path):
     by_file = run_status(file=str(dataset))
 
     assert by_file["sid"] == sid
-    assert by_sid["best_model"] == "best"
-    assert by_sid["current_metric"] == "accuracy"
+    assert by_sid["best_model"] is None
+    assert by_sid["current_metric"] is None
     assert by_sid["runs"][-1]["split_strategy"] == "group"
-    assert by_sid["current_score"] == .84
-    assert round(by_sid["improvement"], 2) == .13
+    assert by_sid["current_score"] is None
+    assert by_sid["improvement"] is None
+    assert len(by_sid["comparison_groups"]) == 2
     assert by_sid["engineered_features"] == [
         "support_tickets_per_month", "days_since_last_login"
     ]

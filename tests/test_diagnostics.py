@@ -197,6 +197,7 @@ def test_stability_maps_saved_selection_metrics_to_sklearn_scorers():
     assert _scoring("classification", None, "accuracy") == "accuracy"
     assert _scoring("classification", None, "balanced_accuracy") == "balanced_accuracy"
     assert _scoring("classification", None, "f1") == "f1_weighted"
+    assert _scoring("classification", "f1") == "f1_weighted"
     assert _scoring("classification", None, "roc_auc") == "roc_auc"
     assert _scoring("regression", None, "mse") == "neg_mean_squared_error"
     assert _scoring("regression", None, "mae") == "neg_mean_absolute_error"

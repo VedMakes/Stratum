@@ -33,4 +33,26 @@ TOOL_EXPORT = {"name": "stratum_export", "description": "Export a fitted model a
 TOOL_STATUS = {"name": "stratum_status", "description": "Read an existing session's state: original question, run history and comparability, best model, resolved flags, blocking decisions, engineered features, assurance assessments and invalidations, provider executions, latest recorded (not live) provider health checks, candidate freezes, and evaluation-use ledger. This tool does not create sessions. For a new dataset, call stratum_profile first and use its returned sid.", "inputSchema": {"type": "object", "properties": {"sid": {"type": "string", "description": "Session ID returned by stratum_profile or another Stratum tool"}, "file": {"type": "string", "description": "CSV path for looking up a session created for this exact file"}}}}
 TOOL_REPORT = {"name": "stratum_report", "description": "Assemble an auditable session handoff with the saved question, journal, decisions, run provenance, comparable changes, assurance assessments/findings/invalidations/provider executions, latest recorded provider health checks, holdout-use ledger, and diagnostic artifacts.", "inputSchema": {"type": "object", "properties": {"sid": {"type": "string", "description": "Session ID"}, "file": {"type": "string", "description": "CSV path to look up session by file"}}}}
 
-ALL_TOOLS = [TOOL_STATUS, TOOL_NEXT_ACTION, TOOL_DECISIONS, TOOL_JOURNAL, TOOL_PROFILE, TOOL_ASSOCIATION, TOOL_RECOMMEND, TOOL_SCHEMA_CHECK, TOOL_SPLIT, TOOL_DRIFT, TOOL_DRIFT_CURRENT, TOOL_AUDIT, TOOL_ASSURANCE_PLAN, TOOL_ASSURANCE_ASSESS, TOOL_LEAKAGE_DEEP, TOOL_LABEL_QUALITY, TOOL_CONTAMINATION, TOOL_JOIN_CHECK, TOOL_LINEAGE, TOOL_CREATE_DECISION, TOOL_RESOLVE_DECISION, TOOL_LOG_EVENT, TOOL_ENGINEER, TOOL_TRAIN, TOOL_VALIDATE, TOOL_FREEZE_CANDIDATE, TOOL_SEGMENTS, TOOL_GROUP_EVALUATION, TOOL_STABILITY, TOOL_PREDICT, TOOL_EXPLAIN, TOOL_COMPARE, TOOL_EXPORT, TOOL_REPORT]
+TOOL_ASSURANCE_PLAN["description"] = TOOL_ASSURANCE_PLAN["description"].replace(
+    "Metrics supported for model selection: classification accuracy/balanced_accuracy/f1/roc_auc; regression mse/mae/rmse/r2.",
+    "primary_metric may be a model API metric or any installed scikit-learn scorer name (for example accuracy, balanced_accuracy, or f1_macro); Stratum validates its name and direction and training fails explicitly if incompatible with the selected task/model. Legacy metric 'f1' means weighted F1.",
+)
+TOOL_TRAIN["description"] += (
+    " metric accepts model API metrics or installed scikit-learn scorer names, validated at runtime; "
+    "invalid or task-incompatible metrics fail explicitly. Legacy 'f1' means weighted F1. "
+    "search_space can define model parameter ranges and n_trials/timeout can override tuning budget."
+)
+TOOL_TRAIN["inputSchema"]["properties"]["metric"]["description"] = (
+    "Metric/scorer name. Any installed scikit-learn scorer is resolved dynamically; "
+    "unknown or incompatible metrics fail with an explicit error. Legacy 'f1' means weighted F1."
+)
+TOOL_TRAIN["inputSchema"]["properties"].update({
+    "exclude_features": {"type": "array", "items": {"type": "string"}, "description": "Exclude these features from training; useful for approved leakage or ID audit flags"},
+    "search_space": {"type": "object", "description": "Optional model parameter search space keyed by estimator parameter. Values use {type:'int',low,high}, {type:'float',low,high,log?}, or {type:'categorical',choices:[...]}"},
+    "n_trials": {"type": "integer", "description": "Optional tuning trial budget (1-500)"},
+    "timeout": {"type": "integer", "description": "Optional tuning timeout in seconds (1-3600)"},
+})
+
+TOOL_RESOLVE_FLAG = {"name": "stratum_resolve_flag", "description": "Record a user's reviewed disposition of a pending audit flag; requires an explanation. Rejected means the finding was judged inapplicable. Approved or modified leakage/ID flags still require excluding the feature before training.", "inputSchema": {"type": "object", "properties": {"sid": {"type": "string"}, "flag_id": {"type": "string"}, "status": {"type": "string", "enum": ["approved", "rejected", "modified"]}, "comment": {"type": "string"}}, "required": ["sid", "flag_id", "status", "comment"]}}
+
+ALL_TOOLS = [TOOL_STATUS, TOOL_NEXT_ACTION, TOOL_DECISIONS, TOOL_JOURNAL, TOOL_PROFILE, TOOL_ASSOCIATION, TOOL_RECOMMEND, TOOL_SCHEMA_CHECK, TOOL_SPLIT, TOOL_DRIFT, TOOL_DRIFT_CURRENT, TOOL_AUDIT, TOOL_ASSURANCE_PLAN, TOOL_ASSURANCE_ASSESS, TOOL_LEAKAGE_DEEP, TOOL_LABEL_QUALITY, TOOL_CONTAMINATION, TOOL_JOIN_CHECK, TOOL_LINEAGE, TOOL_CREATE_DECISION, TOOL_RESOLVE_DECISION, TOOL_RESOLVE_FLAG, TOOL_LOG_EVENT, TOOL_ENGINEER, TOOL_TRAIN, TOOL_VALIDATE, TOOL_FREEZE_CANDIDATE, TOOL_SEGMENTS, TOOL_GROUP_EVALUATION, TOOL_STABILITY, TOOL_PREDICT, TOOL_EXPLAIN, TOOL_COMPARE, TOOL_EXPORT, TOOL_REPORT]

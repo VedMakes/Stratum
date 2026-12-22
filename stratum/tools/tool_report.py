@@ -69,6 +69,7 @@ def run_report(sid: str | None = None, file: str | None = None) -> dict:
         "session_goal": status["session_goal"],
         "question_history": status["question_history"],
         "best_model": status["best_model"],
+        "comparison_groups": status["comparison_groups"],
         "current_metric": status["current_metric"],
         "current_score": status["current_score"],
         "baseline_score": status["baseline_score"],

@@ -13,6 +13,7 @@ from sklearn.metrics import (
     balanced_accuracy_score,
     brier_score_loss,
     f1_score,
+    get_scorer,
     make_scorer,
     mean_absolute_error,
     mean_squared_error,
@@ -34,6 +35,7 @@ class ScoreSpec:
     direction: str
     cv_scorer: Any
     response: Optional[str] = None
+    estimator_scorer: Any = None
 
 
 class EstimatorScorer:
@@ -615,13 +617,37 @@ class BaseModel(ABC):
         }
 
         key = str(loss).strip().lower()
-        try:
+        if key in loss_map[self._mode]:
             spec = copy.copy(loss_map[self._mode][key])
-        except KeyError as exc:
-            valid = ", ".join(sorted(loss_map[self._mode]))
-            raise ValueError(f"Invalid loss function '{loss}' for {self._mode}. Valid options: {valid}.") from exc
+        else:
+            try:
+                sklearn_scorer = get_scorer(key)
+            except ValueError as exc:
+                from sklearn.metrics import get_scorer_names
+
+                available = ", ".join(sorted(get_scorer_names()))
+                raise ValueError(
+                    f"Unknown metric/scorer '{loss}'. Use an installed scikit-learn scorer name. "
+                    f"Available scorer names: {available}. Legacy 'f1' means weighted F1."
+                ) from exc
+            direction_from_scorer = "maximize" if sklearn_scorer._sign > 0 else "minimize"
+            if direction is not None and self._normalize_score_direction(direction) != direction_from_scorer:
+                raise ValueError(
+                    f"Metric/scorer '{loss}' requires direction='{direction_from_scorer}'."
+                )
+            spec = ScoreSpec(
+                name=key,
+                metric=sklearn_scorer._score_func,
+                direction=direction_from_scorer,
+                cv_scorer=sklearn_scorer,
+                estimator_scorer=sklearn_scorer,
+            )
         if direction is not None:
-            spec.direction = self._normalize_score_direction(direction)
+            requested_direction = self._normalize_score_direction(direction)
+            if requested_direction != spec.direction:
+                raise ValueError(
+                    f"Metric/scorer '{loss}' requires direction='{spec.direction}'."
+                )
         if response is not None:
             spec.response = self._normalize_score_response(response)
         return spec
@@ -808,6 +834,12 @@ class BaseModel(ABC):
         return -score if self._score_spec.direction == "minimize" else score
 
     def _score_estimator(self, model, X, y):
+        if self._score_spec.estimator_scorer is not None:
+            signed_value = float(self._score_spec.estimator_scorer(model, X, y))
+            value = -signed_value if self._score_spec.direction == "minimize" else signed_value
+            if not np.isfinite(value):
+                raise ValueError(f"Scorer '{self._score_spec.name}' returned a non-finite value: {value}.")
+            return value
         if self._score_spec.response == "score":
             y_pred = None
             if hasattr(model, "predict_proba"):

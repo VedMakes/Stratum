@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.metrics import f1_score
 
 from MLProj import train
 
@@ -60,11 +61,54 @@ def test_balanced_accuracy_is_used_by_core_cross_validation():
         "classification", "logistic_regression", X.iloc[order], y.iloc[order],
         tune=True, n_trials=1, timeout=30, crossval=True,
         metric="balanced_accuracy",
+        search_space={"C": {"type": "float", "low": 0.1, "high": 1.0}},
     )
 
     assert result.model._score_spec.name == "balanced_accuracy"
     assert result.model._score_spec.cv_scorer == "balanced_accuracy"
     assert np.isfinite(result.study.best_value)
+    assert 0.1 <= result.best_params["C"] <= 1.0
+    assert result.metadata["search_space_source"] == "custom"
+
+
+def test_installed_scorer_name_is_used_for_tuning_and_scoring():
+    X = pd.DataFrame({"signal": np.arange(80), "noise": np.random.default_rng(4).normal(size=80)})
+    y = pd.Series([0] * 60 + [1] * 20)
+    result = train(
+        "classification", "logistic_regression", X, y,
+        tune=True, n_trials=1, timeout=30, crossval=True, metric="f1_macro",
+    )
+
+    assert result.model._score_spec.name == "f1_macro"
+    assert result.model._score_spec.direction == "maximize"
+    assert np.isfinite(result.study.best_value)
+    assert result.score(X, y) == pytest.approx(
+        f1_score(y, result.predict(X), average="macro")
+    )
+
+
+@pytest.mark.parametrize(
+    ("metric", "direction", "message"),
+    [
+        ("not_a_scorer", None, "Unknown metric/scorer"),
+        ("f1_macro", "minimize", "requires direction='maximize'"),
+    ],
+)
+def test_invalid_or_contradictory_scorer_fails_explicitly(metric, direction, message):
+    from MLProj.statistical.logreg import LogRegModel
+
+    model = LogRegModel(mode="Classifier")
+    with pytest.raises(ValueError, match=message):
+        model.set_loss_function(metric, direction=direction)
+
+
+def test_task_incompatible_scorer_fails_when_metric_is_evaluated():
+    X = pd.DataFrame({"signal": np.arange(24, dtype=float)})
+    y = pd.Series(np.linspace(0.0, 1.0, 24))
+    result = train("regression", "random_forest", X, y, metric="f1_macro")
+
+    with pytest.raises(ValueError, match="continuous"):
+        result.score(X, y)
 
 
 def test_catboost_uses_core_encoder_for_categorical_data():

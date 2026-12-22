@@ -14,21 +14,15 @@ from sklearn.model_selection import (
 from ..common import json_safe
 from ..data.splitter import file_sha256, frame_fingerprint
 from ..session import save_artifact
+from ..scoring import resolve_scorer
 from .eval_common import load_labeled_frame, load_run_model
 
 
 def _scoring(task: str, metric: str | None, selection_metric: str | None = None) -> str:
-    if metric:
-        return metric
-    if selection_metric:
-        aliases = {
-            "f1": "f1_weighted",
-            "mse": "neg_mean_squared_error",
-            "mae": "neg_mean_absolute_error",
-            "rmse": "neg_root_mean_squared_error",
-        }
-        return aliases.get(selection_metric, selection_metric)
-    return "neg_root_mean_squared_error" if task == "regression" else "f1_weighted"
+    selected = metric or selection_metric or (
+        "rmse" if task == "regression" else "f1_weighted"
+    )
+    return resolve_scorer(selected)[1]
 
 
 def run_stability(

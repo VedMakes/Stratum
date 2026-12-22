@@ -5,7 +5,7 @@ from stratum.schemas import ALL_TOOLS
 
 def test_schemas_are_compressed():
     encoded = json.dumps(ALL_TOOLS)
-    assert len(ALL_TOOLS) == 34
+    assert len(ALL_TOOLS) == 35
     assert len(encoded) / 4 < 8500
 
 
@@ -25,6 +25,7 @@ def test_split_and_train_schemas_expose_saved_split_workflow():
     assert {"group_col", "split_col", "gap_rows", "seed"} <= set(split_properties)
     assert "split_id" in train_properties
     assert {"metric", "metric_direction"} <= set(train_properties)
+    assert {"search_space", "n_trials", "timeout"} <= set(train_properties)
 
 
 def test_final_validation_requires_candidate_freeze_and_declares_its_purpose():
@@ -66,4 +67,4 @@ def test_assurance_plan_guides_accuracy_objectives_under_class_imbalance():
     assert "per-class support" in description
     assert "ask about error costs" in description
     assert "do not affirm accuracy as suitable" in description
-    assert "metrics supported for selection" in description
+    assert "installed scikit-learn scorer name" in description

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from ..common import load_csv
 from ..engineer import evaluate_formula
+from ..data.splitter import file_sha256
 from ..explainer import call_llm
 from ..privacy import redact_context, safe_flag_context, sanitise_for_api
 from ..session import ensure_session, get_resolved_flags, get_session_runs, save_artifact
@@ -78,6 +79,10 @@ def run_engineer(
             sid,
             "engineered_csv",
             str(output),
-            metadata={"source": str(source), "features": [item["name"] for item in valid]},
+            metadata={
+                "source": str(source), "source_sha256": file_sha256(source),
+                "sha256": file_sha256(output),
+                "features": [item["name"] for item in valid],
+            },
         )
     return {"sid": sid, "features": valid, "engineered_path": str(output) if output else None}
