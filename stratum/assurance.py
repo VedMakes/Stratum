@@ -263,6 +263,7 @@ class CandidateFreeze:
     experiment_id: str | None = None
     spec_version: int | None = None
     schema_version: int = 1
+    operating_point: dict | None = None
 
     def validate(self) -> None:
         _positive_version(self.schema_version)

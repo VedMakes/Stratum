@@ -12,6 +12,8 @@ from ..common import json_safe, load_csv
 from ..data.contracts import compare_to_contract
 from ..provenance import verify_run_artifact
 from ..session import get_artifacts_by_kind, get_run, get_workflow_blockers, save_artifact
+from .eval_common import match_positive_label, select_positive
+from .tool_operating_point import latest_operating_point
 from .tool_schema_check import latest_contract
 
 
@@ -22,21 +24,6 @@ def _confidence(estimator, X: pd.DataFrame, predictions: np.ndarray) -> list[flo
     if probabilities.ndim != 2 or probabilities.shape[0] != len(predictions):
         return [None] * len(predictions)
     return [float(value) for value in probabilities.max(axis=1)]
-
-
-def _positive_label(classes: list, requested):
-    """Match a requested label to a model class; default to 1 only for 0/1 targets."""
-    if requested is None:
-        return 1 if len(classes) == 2 and set(classes) == {0, 1} else None
-    matches = [label for label in classes if str(label) == str(requested)]
-    if not matches and not isinstance(requested, bool):
-        try:
-            matches = [label for label in classes if float(label) == float(requested)]
-        except (TypeError, ValueError):
-            pass
-    if not matches:
-        raise ValueError(f"positive_label {requested!r} is not one of the model's classes: {classes}")
-    return matches[0]
 
 
 def _is_own_predictions_file(path: Path) -> bool:
@@ -50,7 +37,7 @@ def run_predict(
     model_id: str, file: str, output_path: str | None = None, sid: str | None = None,
     positive_label=None, threshold: float | None = None,
     output_columns: list[str] | None = None, overwrite: bool = False,
-    max_rows: int | None = None,
+    max_rows: int | None = None, top_k: int | None = None,
 ) -> dict:
     run = get_run(model_id)
     if not run:
@@ -79,6 +66,10 @@ def run_predict(
         isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 <= threshold <= 1
     ):
         return {"error": "threshold must be a number from 0 to 1."}
+    if top_k is not None and (type(top_k) is not int or top_k < 1):
+        return {"error": "top_k must be a positive integer."}
+    if threshold is not None and top_k is not None:
+        return {"error": "Choose either threshold or top_k."}
     if (output_columns is not None or overwrite) and not output_path:
         return {"error": "output_columns and overwrite need an output_path."}
     saved_path = Path(output_path).expanduser() if output_path else None
@@ -119,26 +110,33 @@ def run_predict(
     except Exception as exc:
         return {"error": f"Prediction failed: {type(exc).__name__}: {exc}"}
 
-    if run["task"] != "classification" and (positive_label is not None or threshold is not None):
-        return {"error": "positive_label and threshold apply only to classification models."}
+    if run["task"] != "classification" and (
+        positive_label is not None or threshold is not None or top_k is not None
+    ):
+        return {"error": "positive_label, threshold and top_k apply only to classification models."}
     try:
-        positive = _positive_label(classes, positive_label)
+        positive = match_positive_label(classes, positive_label)
     except ValueError as exc:
         return {"error": str(exc)}
     positive_probability = None
     if positive is not None and probabilities is not None and probabilities.shape == (len(df), len(classes)):
         positive_probability = probabilities[:, classes.index(positive)]
-    if threshold is not None:
+    if threshold is not None or top_k is not None:
         if len(classes) != 2 or positive_probability is None:
             return {"error": (
-                "threshold needs a binary model with class probabilities and a positive_label. "
+                "threshold and top_k need a binary model with class probabilities and a positive_label. "
                 f"Model classes: {classes}"
             )}
         negative = next(label for label in classes if label != positive)
-        is_positive = positive_probability >= threshold
+        is_positive = select_positive(positive_probability, threshold, top_k)
         predictions = np.asarray([positive if flag else negative for flag in is_positive])
-        # Confidence describes the returned label, which the threshold may have changed.
+        # Confidence describes the returned label, which the rule may have changed.
         confidence = np.where(is_positive, positive_probability, 1 - positive_probability).tolist()
+
+    warnings = integrity["warnings"] + schema_warnings
+    saved_rule = latest_operating_point(run) if run["task"] == "classification" else None
+    if saved_rule and saved_rule != {"positive_label": positive, "threshold": threshold, "top_k": top_k}:
+        warnings.append(f"These predictions do not use the operating point saved for this model: {saved_rule}")
 
     rows = [
         {
@@ -170,7 +168,7 @@ def run_predict(
         finally:
             staged.unlink(missing_ok=True)
         save_artifact(run["sid"], "predictions_csv", str(saved_path), model_id=model_id, metadata={
-            "positive_label": positive, "threshold": threshold,
+            "positive_label": positive, "threshold": threshold, "top_k": top_k,
         })
 
     return json_safe({
@@ -182,10 +180,11 @@ def run_predict(
         "classes": classes or None,
         "positive_label": positive,
         "threshold": threshold,
+        "top_k": top_k,
         "class_distribution": distribution if run["task"] == "classification" else None,
         "high_confidence_positives": (
             int((positive_probability >= .8).sum()) if positive_probability is not None else None
         ),
-        "warnings": integrity["warnings"] + schema_warnings,
+        "warnings": warnings,
         "output_path": str(saved_path) if saved_path else None,
     })

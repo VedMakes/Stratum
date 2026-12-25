@@ -58,6 +58,45 @@ def load_labeled_frame(file: str, run: dict, target: str | None = None) -> tuple
     return df, df[features].copy(), df[target], None
 
 
+def match_positive_label(classes: list, requested):
+    """Match a requested label to a model class; default to 1 only for 0/1 targets."""
+    if requested is None:
+        return 1 if len(classes) == 2 and set(classes) == {0, 1} else None
+    matches = [label for label in classes if str(label) == str(requested)]
+    if not matches and not isinstance(requested, bool):
+        try:
+            matches = [label for label in classes if float(label) == float(requested)]
+        except (TypeError, ValueError):
+            pass
+    if not matches:
+        raise ValueError(f"positive_label {requested!r} is not one of the model's classes: {classes}")
+    return matches[0]
+
+
+def select_positive(probability: np.ndarray, threshold: float | None, top_k: int | None) -> np.ndarray:
+    """Rows a rule calls positive. Equal scores at the top_k cutoff go to the earlier row."""
+    if top_k is None:
+        return probability >= threshold
+    selected = np.zeros(len(probability), dtype=bool)
+    selected[np.argsort(-probability, kind="stable")[:top_k]] = True
+    return selected
+
+
+def operating_point_report(actual: np.ndarray, selected: np.ndarray) -> dict:
+    tp, fp = int((actual & selected).sum()), int((~actual & selected).sum())
+    fn, tn = int((actual & ~selected).sum()), int((~actual & ~selected).sum())
+    return {
+        "confusion": {"tp": tp, "fp": fp, "fn": fn, "tn": tn},
+        "selected_rows": tp + fp,
+        "support": {"positive": tp + fn, "negative": fp + tn},
+        "precision": tp / (tp + fp) if tp + fp else None,
+        "recall": tp / (tp + fn) if tp + fn else None,
+        "f1": 2 * tp / (2 * tp + fp + fn) if tp + fp + fn else None,
+        # Precision of picking the same number of rows at random.
+        "baseline_precision": (tp + fn) / len(actual) if len(actual) else None,
+    }
+
+
 def predict_scores(estimator, X: pd.DataFrame) -> tuple[np.ndarray, np.ndarray | None]:
     predictions = np.asarray(estimator.predict(X))
     scores = None

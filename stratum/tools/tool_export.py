@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..session import get_run, get_workflow_blockers, save_artifact
+from .tool_operating_point import latest_operating_point
 
 
 def _script(run: dict) -> str:
@@ -77,5 +78,7 @@ def run_export(model_id: str, output_path: str | None = None, sid: str | None = 
         "sid": run["sid"], "model_id": model_id, "script": code,
         "script_path": str(script_path) if script_path else None,
         "model_path": run["artifact_path"],
+        # The script retrains, which shifts probabilities, so the rule is reported rather than embedded.
+        "operating_point": latest_operating_point(run),
         "warning": "Only load fitted joblib artifacts from trusted sources and compatible library versions.",
     }

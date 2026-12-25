@@ -107,6 +107,12 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
   a random split is valid merely because the tool can create one.
 - To refit a known configuration, pass `params` to `stratum_train` instead of a
   one-point search. `params` with `search_space` holds those values constant.
+- To check that a model, metric, search space, or `params` is supported before
+  training, call `stratum_capabilities`.
+- When a binary decision has unequal error costs or a fixed review capacity, ask
+  the user which applies, then call `stratum_operating_point` before freezing.
+  Its figures are optimistic; quote the `stratum_validate` ones. Pass the saved
+  rule's `positive_label` and `threshold` or `top_k` to `stratum_predict`.
 - If an assurance plan exists, call `stratum_assurance_assess` against its
   exact dataset and saved `split_id` before training. Reuse the returned
   `experiment_id` when a session has multiple plans. Train only when the

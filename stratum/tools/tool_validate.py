@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import uuid
 
+import numpy as np
+
 from ..assurance import EvaluationUse
 from ..common import json_safe
 from ..data.splitter import file_sha256, rowset_fingerprint
@@ -18,9 +20,12 @@ from .eval_common import (
     evaluation_warnings,
     load_labeled_frame,
     load_run_model,
+    operating_point_report,
     predict_scores,
     residual_summary,
+    select_positive,
 )
+from .tool_operating_point import latest_operating_point
 
 
 def run_validate(
@@ -39,7 +44,9 @@ def run_validate(
         if not frozen:
             return {"error": "Final evaluation requires stratum_freeze_candidate first."}
         artifact_sha256 = (run.get("provenance") or {}).get("artifact", {}).get("sha256")
-        candidate_fingerprint = _candidate_fingerprint(run, artifact_sha256 or "")
+        candidate_fingerprint = _candidate_fingerprint(
+            run, artifact_sha256 or "", frozen.get("operating_point")
+        )
         if candidate_fingerprint != frozen["candidate_fingerprint"]:
             return {"error": "Frozen candidate no longer matches the saved run or artifact."}
     df, X, y, error = load_labeled_frame(file, run, target)
@@ -118,6 +125,14 @@ def run_validate(
     else:
         result["confusion_matrix"] = confusion_summary(y, predictions)
         result["calibration_bins"] = calibration_bins(y, scores)
+        rule = frozen.get("operating_point") if frozen else latest_operating_point(run)
+        if rule and scores is not None:
+            column = np.asarray(estimator.classes_).tolist().index(rule["positive_label"])
+            selected = select_positive(scores[:, column], rule["threshold"], rule["top_k"])
+            result["operating_point"] = {
+                "rule": rule,
+                **operating_point_report((y == rule["positive_label"]).to_numpy(), selected),
+            }
 
     save_artifact(
         run["sid"],
@@ -127,6 +142,7 @@ def run_validate(
         metadata={
             "rows_evaluated": len(df),
             "metrics": metrics,
+            "operating_point": result.get("operating_point"),
             "target": result["target"],
             "source_sha256": file_sha256(file),
             "evaluation_fingerprint": evaluation_fingerprint,

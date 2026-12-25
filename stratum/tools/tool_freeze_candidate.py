@@ -8,9 +8,10 @@ import uuid
 from ..assurance import CandidateFreeze
 from ..provenance import verify_run_artifact
 from ..session import get_candidate_freeze, get_run, save_candidate_freeze
+from .tool_operating_point import latest_operating_point
 
 
-def _candidate_fingerprint(run: dict, artifact_sha256: str) -> str:
+def _candidate_fingerprint(run: dict, artifact_sha256: str, operating_point: dict | None = None) -> str:
     selection = (run.get("training_policy") or {}).get("selection") or {}
     identity = {
         "artifact_sha256": artifact_sha256,
@@ -21,6 +22,8 @@ def _candidate_fingerprint(run: dict, artifact_sha256: str) -> str:
         "metric_direction": selection.get("direction"),
         "best_params": run.get("best_params") or {},
     }
+    if operating_point:  # Left out when unset so earlier freezes keep their fingerprint.
+        identity["operating_point"] = operating_point
     encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode()).hexdigest()
 
@@ -42,7 +45,8 @@ def run_freeze_candidate(model_id: str, sid: str | None = None) -> dict:
     artifact_sha256 = (provenance.get("artifact") or {}).get("sha256")
     if not dataset_fingerprint or not artifact_sha256:
         return {"error": "Candidate is missing verifiable dataset or artifact provenance."}
-    fingerprint = _candidate_fingerprint(run, artifact_sha256)
+    operating_point = latest_operating_point(run)
+    fingerprint = _candidate_fingerprint(run, artifact_sha256, operating_point)
     existing = get_candidate_freeze(model_id)
     if existing:
         if existing["candidate_fingerprint"] == fingerprint:
@@ -56,6 +60,7 @@ def run_freeze_candidate(model_id: str, sid: str | None = None) -> dict:
         feature_names=list(run["feature_names"]), metric=policy["metric"],
         metric_direction=policy["direction"], frozen_at=datetime.now(timezone.utc).isoformat(),
         experiment_id=assurance.get("experiment_id"), spec_version=assurance.get("spec_version"),
+        operating_point=operating_point,
     )
     save_candidate_freeze(freeze)
     return {"sid": run["sid"], **freeze.__dict__, "status": "frozen", "idempotent": False}

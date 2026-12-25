@@ -1,5 +1,6 @@
 import asyncio
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from stratum import __version__
+from stratum import __version__, mcp_server
 from stratum.mcp_server import dispatch_tool
 from stratum.schemas import ALL_TOOLS
 
@@ -218,6 +219,11 @@ def test_stdio_subprocess_calls_tools_and_persists_session(tmp_path):
                 assert status["sid"] == profiled["sid"]
                 assert status["dataset"] == dataset.name
 
+                oversized = await asyncio.wait_for(
+                    session.call_tool("stratum_status", {"sid": "x" * 10_000_001}), timeout=30,
+                )
+                assert oversized.structuredContent["error_code"] == "request_too_large"
+
                 for tool_name, arguments in (
                     ("stratum_status", {"sid": "missing-session"}),
                     ("stratum_profile", {"file": str(tmp_path / "absent.csv")}),
@@ -294,3 +300,20 @@ def test_workspace_and_size_limits(tmp_path, monkeypatch):
     monkeypatch.setenv("STRATUM_MAX_INPUT_MB", "0.000001")
     result = asyncio.run(dispatch_tool("stratum_profile", {"file": str(inside)}))
     assert result["error_code"] == "input_too_large"
+
+
+@pytest.mark.parametrize(("line", "expected_id"), [
+    (b'{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"a":"%s"}}', 7),
+    (b'{"method":"tools/call","params":{"a":"%s","id":99},"jsonrpc":"2.0","id":"abc"}', "abc"),
+    (b'{"method":"tools/call","params":{"id":99,"a":"%s"}}', None),
+    (b'{"method":"tools/call","params":{"a":"%s","id":99}}', None),
+])
+def test_oversized_requests_are_dropped_and_answered_by_their_own_id(monkeypatch, line, expected_id):
+    monkeypatch.setattr(mcp_server, "MAX_REQUEST_BYTES", 10_000)
+    source = io.BytesIO(line % (b"x" * 50_000) + b'\n{"next": 1}\nlast')
+
+    lines = list(mcp_server._request_lines(lambda: source.read(4096)))
+
+    assert lines[-2:] == ['{"next": 1}\n', "last"]
+    replies = [json.loads(item) for item in lines[:-2]]
+    assert [item["id"] for item in replies] == ([] if expected_id is None else [expected_id])

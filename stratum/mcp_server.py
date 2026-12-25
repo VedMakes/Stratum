@@ -6,6 +6,7 @@ import inspect
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import traceback
@@ -18,6 +19,7 @@ from .schemas import ALL_TOOLS
 from .tools.tool_audit import run_audit
 from .tools.tool_assurance import run_assurance_assess, run_assurance_plan
 from .tools.tool_association import run_association
+from .tools.tool_capabilities import run_capabilities
 from .tools.tool_compare import run_compare
 from .tools.tool_contamination import run_contamination
 from .tools.tool_decisions import (
@@ -39,6 +41,7 @@ from .tools.tool_join_check import run_join_check
 from .tools.tool_label_quality import run_label_quality
 from .tools.tool_leakage_deep import run_leakage_deep
 from .tools.tool_lineage import run_lineage
+from .tools.tool_operating_point import run_operating_point
 from .tools.tool_predict import run_predict
 from .tools.tool_profile import run_profile
 from .tools.tool_recommend import run_recommend
@@ -54,6 +57,7 @@ from .tools.tool_validate import run_validate
 
 
 HANDLERS = {
+    "stratum_capabilities": run_capabilities,
     "stratum_profile": run_profile,
     "stratum_schema_check": run_schema_check,
     "stratum_split": run_split,
@@ -83,6 +87,7 @@ HANDLERS = {
     "stratum_segments": run_segments,
     "stratum_group_evaluation": run_group_evaluation,
     "stratum_stability": run_stability,
+    "stratum_operating_point": run_operating_point,
     "stratum_predict": run_predict,
     "stratum_explain": run_explain,
     "stratum_compare": run_compare,
@@ -94,16 +99,23 @@ HANDLERS = {
 
 MAX_CONCURRENT_SYNC_TOOLS = 1
 MAX_WAITING_CALLS = 16
+# Tool arguments are paths and short settings; data travels by file.
+MAX_REQUEST_BYTES = 10_000_000
+_OVERSIZED = "stratum.request_too_large"
+# JSON-RPC puts the id next to the outer braces, so these cannot match one nested in the arguments.
+_ID = rb'"id"\s*:\s*(\d+|"[^"\\]*")'
+_LEADING_ID = re.compile(rb'\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?(?:"method"\s*:\s*"[^"\\]*"\s*,\s*)?' + _ID + rb'\s*[,}]')
+_TRAILING_ID = re.compile(_ID + rb'\s*(?:,\s*"jsonrpc"\s*:\s*"2\.0"\s*)?\}\s*$')
 
 # Short session reads and writes get their own slot so they answer while a model trains.
 SESSION_TOOLS = {
-    "stratum_status", "stratum_sessions", "stratum_next_action", "stratum_decisions",
+    "stratum_capabilities", "stratum_status", "stratum_sessions", "stratum_next_action", "stratum_decisions",
     "stratum_journal", "stratum_create_decision", "stratum_resolve_decision",
     "stratum_resolve_flag", "stratum_log_event", "stratum_report",
 }
 # Tools that leave no session record, flag, artifact or file behind.
 READ_ONLY_TOOLS = {
-    "stratum_sessions", "stratum_decisions", "stratum_journal", "stratum_compare",
+    "stratum_capabilities", "stratum_sessions", "stratum_decisions", "stratum_journal", "stratum_compare",
     "stratum_label_quality", "stratum_contamination",
 }
 PATH_ARGUMENTS = {
@@ -206,6 +218,11 @@ def _path_error(arguments: dict[str, Any]) -> dict | None:
 
 
 async def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> dict:
+    if name == _OVERSIZED:
+        return _error(
+            "request_too_large", f"The request was larger than {MAX_REQUEST_BYTES // 1_000_000} MB and was dropped.",
+            "Save the data to a CSV and pass its path.",
+        )
     handler = HANDLERS.get(name)
     if handler is None:
         return _error("unknown_tool", f"Unknown tool: {name}", "List the server's tools for valid names.")
@@ -289,6 +306,43 @@ async def _run() -> None:
         )
 
 
+def _oversized_reply(head: bytes, tail: bytes) -> str | None:
+    """Stand in for a dropped request with a call that reports the limit, so the caller is not left waiting."""
+    found = _LEADING_ID.match(head) or _TRAILING_ID.search(tail)
+    print(f"Dropped a request larger than {MAX_REQUEST_BYTES} bytes.", file=sys.stderr)
+    if not found:
+        return None
+    return (
+        f'{{"jsonrpc":"2.0","id":{found[1].decode("utf-8", "replace")},"method":"tools/call",'
+        f'"params":{{"name":"{_OVERSIZED}","arguments":{{}}}}}}\n'
+    )
+
+
+def _request_lines(read):
+    """Split a byte source into lines, holding at most MAX_REQUEST_BYTES plus one chunk."""
+    pending, head = bytearray(), None
+    while chunk := read():
+        searched = len(pending)
+        pending.extend(chunk)
+        while (newline := pending.find(b"\n", searched)) >= 0:
+            line = bytes(pending[:newline + 1])
+            del pending[:newline + 1]
+            searched = 0
+            if head is None and len(line) > MAX_REQUEST_BYTES:
+                head = line[:4096]
+            if head is None:
+                yield line.decode("utf-8", errors="replace")
+            elif reply := _oversized_reply(head, line[-4096:]):
+                yield reply
+            head = None
+        if head is None and len(pending) > MAX_REQUEST_BYTES:
+            head = bytes(pending[:4096])
+        if head is not None:
+            del pending[:-4096]
+    if pending and head is None:
+        yield pending.decode("utf-8", errors="replace")
+
+
 class _StdinLineStream:
     """Bridge blocking stdin reads without tying them to AnyIO's worker pool."""
 
@@ -299,16 +353,9 @@ class _StdinLineStream:
         lines: queue.Queue[str | None] = queue.Queue()
 
         def read_stdin() -> None:
-            pending = bytearray()
             try:
-                while chunk := os.read(sys.stdin.fileno(), 4096):
-                    pending.extend(chunk)
-                    while (newline := pending.find(b"\n")) >= 0:
-                        raw_line = bytes(pending[:newline + 1])
-                        del pending[:newline + 1]
-                        lines.put(raw_line.decode("utf-8", errors="replace"))
-                if pending:
-                    lines.put(bytes(pending).decode("utf-8", errors="replace"))
+                for line in _request_lines(lambda: os.read(sys.stdin.fileno(), 4096)):
+                    lines.put(line)
             finally:
                 lines.put(None)
 

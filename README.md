@@ -474,7 +474,16 @@ coordination, not a distributed database or high-availability deployment.
    otherwise 100; `max_rows` allows up to 1000). For classifiers, choose
    `positive_label` and `threshold`; `output_columns` selects what the CSV
    contains. An existing file is replaced only with `overwrite=true`, and only
-   when Stratum wrote it.
+   when Stratum wrote it. `top_k` replaces `threshold` when you can only act on
+   a fixed number of rows per file.
+   `stratum_operating_point` chooses that rule for a binary model from
+   out-of-fold probabilities on its training rows, never the holdout. Give one
+   goal: `metric` (`positive_f1` or `balanced_accuracy`), `min_precision`, or
+   `top_k`. It reports confusion counts, support, and the precision of picking
+   rows at random. `stratum_validate` then reports the saved rule on new data,
+   and `stratum_freeze_candidate` locks it. `stratum_predict` never applies it
+   silently: pass the rule's values, or it warns that they differ. An exported
+   script retrains the model and does not contain the rule.
 7. Score new data with `stratum_predict`, monitor drift with
    `stratum_drift_current`, compare runs with `stratum_compare`, export with
    `stratum_export`, and summarize the trail with `stratum_report`.
@@ -484,6 +493,7 @@ tools run one at a time; beyond 16 waiting calls the server returns
 `server_busy`. Two optional environment settings restrict the MCP server:
 `STRATUM_WORKSPACE` limits path arguments to one folder, and
 `STRATUM_MAX_INPUT_MB` rejects larger input files. Neither applies to the CLI.
+A single MCP request over 10 MB is always dropped with `request_too_large`.
 
 Blocking decisions must declare `safe_answers`. A recommendation is not a user
 decision: only an answer explicitly listed as safe clears the workflow gate.
@@ -494,6 +504,7 @@ prediction, and export blocked until the decision is safely resolved.
 
 Session and decision tools:
 
+- `stratum_capabilities`
 - `stratum_status`
 - `stratum_sessions`
 - `stratum_next_action`
@@ -530,6 +541,7 @@ Modelling and analysis tools:
 - `stratum_segments`
 - `stratum_group_evaluation`
 - `stratum_stability`
+- `stratum_operating_point`
 - `stratum_predict`
 - `stratum_explain`
 - `stratum_compare`
