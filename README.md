@@ -479,6 +479,12 @@ coordination, not a distributed database or high-availability deployment.
    `stratum_drift_current`, compare runs with `stratum_compare`, export with
    `stratum_export`, and summarize the trail with `stratum_report`.
 
+Session tools such as `stratum_status` answer while a model is training. Other
+tools run one at a time; beyond 16 waiting calls the server returns
+`server_busy`. Two optional environment settings restrict the MCP server:
+`STRATUM_WORKSPACE` limits path arguments to one folder, and
+`STRATUM_MAX_INPUT_MB` rejects larger input files. Neither applies to the CLI.
+
 Blocking decisions must declare `safe_answers`. A recommendation is not a user
 decision: only an answer explicitly listed as safe clears the workflow gate.
 Unknown, deferred, and unsafe answers remain visible and keep training,
@@ -632,10 +638,15 @@ result = train(
 ```
 
 When supplied, `search_space` replaces the selected model's default parameter
-space and is validated against that estimator's parameters. Dimensions are
+space (pass `search_space_mode="extend"` to add to it instead) and is validated against that estimator's parameters. Dimensions are
 `int` (`low`, `high`), `float` (`low`, `high`, optional `log`), or
 `categorical` (`choices`). Leave it out to use the model's default search
 space. `n_trials` and `timeout` remain independently adjustable.
+
+`params` sets fixed estimator parameters. With `tune=True` they are held
+constant while the rest is tuned; without tuning the model is fitted once. In
+`stratum_train` (CLI: `--params`), `params` alone refits without tuning, for
+example with an earlier run's `best_params`.
 
 `result.evaluate(X, y)` returns aggregate and per-class classification metrics.
 When probabilities are available it also reports ROC-AUC, binary PR-AUC

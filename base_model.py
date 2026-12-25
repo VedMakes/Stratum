@@ -377,6 +377,11 @@ class BaseModel(ABC):
         from optuna.pruners import MedianPruner
         from optuna.samplers import TPESampler
 
+        classes = y.nunique() if hasattr(y, "nunique") else len(np.unique(y))
+        if self._mode == "Classifier" and classes > 2:
+            # Only defined for two classes; CatBoost rejects it otherwise.
+            self.param_search_space.pop("scale_pos_weight", None)
+
         def objective(trial):
             params = self._sample_params(trial)
 
@@ -409,7 +414,12 @@ class BaseModel(ABC):
         study.optimize(objective, n_trials=n_trials, timeout=timeout, show_progress_bar=self.verbose > 0)
 
         self._study = study
-        self._best_params = dict(study.best_params)
+        # Refit with the constants every trial used, not only the sampled values.
+        constants = {
+            name: value for name, value in self._sanitize_params(self.param_search_space).items()
+            if name in self.param_search_space
+        }
+        self._best_params = {**constants, **study.best_params}
         self._best_model = self._build_model(self._best_params, use_cuda=self._enable_CUDA)
         self.train_X, self.train_y = self._prepare_training_data(X, y)
 
@@ -755,8 +765,23 @@ class BaseModel(ABC):
                 params[name] = space
         return self._sanitize_params(params)
 
+    def _parameter_names(self):
+        if not hasattr(self._model, "get_params"):
+            return set()
+        names = set(self._model.get_params())
+        # CatBoost's get_params omits parameters that were never set; its signature lists them all.
+        accepted = signature(type(self._model).__init__).parameters
+        names |= {
+            name for name, item in accepted.items()
+            if name != "self" and item.kind in (item.POSITIONAL_OR_KEYWORD, item.KEYWORD_ONLY)
+        }
+        # LightGBM and XGBoost accept further native parameters through **kwargs.
+        if any(item.kind is item.VAR_KEYWORD for item in accepted.values()):
+            names |= set(self.param_search_space or {})
+        return names
+
     def _sanitize_params(self, params):
-        valid_params = self._model.get_params() if hasattr(self._model, "get_params") else {}
+        valid_params = self._parameter_names()
         if not valid_params:
             return {}
         clean = {key: value for key, value in params.items() if key in valid_params}

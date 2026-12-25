@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import uuid
 import time
 from pathlib import Path
@@ -13,6 +14,7 @@ from sklearn.tree import DecisionTreeClassifier, export_text
 
 from ..common import load_csv, stratum_home
 from ..core import core_policy, core_train
+from ..scoring import resolve_scorer
 from ..data.contracts import build_data_contract
 from ..data.splitter import file_sha256, frame_fingerprint, rowset_fingerprint
 from ..integrations.mlflow_tracking import MLflowTrackingProvider
@@ -316,6 +318,8 @@ def run_train(
     metric: str | None = None,
     metric_direction: str | None = None,
     search_space: dict | None = None,
+    search_space_mode: str = "replace",
+    params: dict | None = None,
     n_trials: int | None = None,
     timeout: int | None = None,
     exclude_features: list[str] | None = None,
@@ -342,6 +346,14 @@ def run_train(
         }
     if search_space is not None and not isinstance(search_space, dict):
         return {"error": "search_space must be a JSON object keyed by model parameter name."}
+    if search_space_mode not in {"replace", "extend"}:
+        return {"error": "search_space_mode must be 'replace' or 'extend'."}
+    if params is not None and not isinstance(params, dict):
+        return {"error": "params must be a JSON object of model parameter values."}
+    # Fixed parameters alone mean a plain refit; with a search space they are held constant.
+    tune = params is None or search_space is not None
+    if not tune and (n_trials is not None or timeout is not None):
+        return {"error": "n_trials and timeout need tuning; add search_space or drop params."}
     df, error = load_csv(file, target)
     if error:
         return error
@@ -664,17 +676,20 @@ def run_train(
         training_started = time.perf_counter()
         result = core_train()(
             selected_task, selected_model, X_train, y_train,
-            tune=True,
+            tune=tune,
+            params=params,
             preset=policy.preset,
             n_trials=resolved_n_trials,
             timeout=resolved_timeout,
             crossval=policy.crossval or cv_splitter is not None,
-            cv_splitter=cv_splitter,
-            cv_groups=cv_groups,
+            cv_splitter=cv_splitter if tune else None,
+            cv_groups=cv_groups if tune else None,
             metric=metric,
             metric_direction=metric_direction,
             search_space=search_space,
+            search_space_mode=search_space_mode,
         )
+        best_params = result.best_params if tune else dict(params)
         training_wall_seconds = time.perf_counter() - training_started
         model_id = f"run_{uuid.uuid4().hex[:12]}"
         evaluation_frame = pd.concat([X_test, y_test.rename(target)], axis=1)
@@ -693,7 +708,9 @@ def run_train(
         metrics = result.evaluate(X_test, y_test)
         direction = (
             result.study.direction.name.lower()
-            if result.study is not None else ("minimize" if selected_task == "regression" else "maximize")
+            if result.study is not None
+            else resolve_scorer(metric)[2] if metric is not None and not tune
+            else ("minimize" if selected_task == "regression" else "maximize")
         )
         selection_metric = metric or ("accuracy" if selected_task == "classification" else "rmse")
         requested_direction = (metric_direction or "").strip().lower()
@@ -764,15 +781,24 @@ def run_train(
     model_dir = stratum_home() / "models"
     model_dir.mkdir(parents=True, exist_ok=True)
     artifact_path = model_dir / f"{model_id}.joblib"
-    result.save(artifact_path)
+    # shortcut: a crash before save_run leaves an unreferenced model file, add a sweep if they pile up.
+    staged_path = artifact_path.with_suffix(".tmp")
+    try:
+        result.save(staged_path)
+        os.replace(staged_path, artifact_path)
+    finally:
+        staged_path.unlink(missing_ok=True)
     top5 = result.summarize_trials()
     training_policy = policy.to_dict()
-    training_policy["n_trials"] = resolved_n_trials
-    training_policy["timeout"] = resolved_timeout
+    training_policy["tuned"] = tune
+    training_policy["fixed_params"] = params
+    training_policy["n_trials"] = resolved_n_trials if tune else 0
+    training_policy["timeout"] = resolved_timeout if tune else None
     result_metadata = getattr(result, "metadata", {}) or {}
     training_policy["search_space_source"] = result_metadata.get(
         "search_space_source", "custom" if search_space is not None else "model_default"
-    )
+    ) if tune else "none"
+    training_policy["search_space_mode"] = search_space_mode if search_space is not None else None
     training_policy["search_space"] = result_metadata.get("search_space", search_space)
     training_policy["audit"] = {
         "status": "executed" if audit_artifacts else (
@@ -790,8 +816,10 @@ def run_train(
     training_policy["selection"] = {
         "metric": selection_metric,
         "direction": selection_direction,
-        "cv_strategy": split_metadata.get("cv_strategy", "configured_by_training_policy"),
-        "cross_validation_enabled": bool(policy.crossval or cv_splitter is not None),
+        "cv_strategy": (
+            split_metadata.get("cv_strategy", "configured_by_training_policy") if tune else "not_tuned"
+        ),
+        "cross_validation_enabled": tune and bool(policy.crossval or cv_splitter is not None),
     }
     if active_spec:
         if validation_plan is not None:
@@ -810,7 +838,7 @@ def run_train(
         training_policy=training_policy,
         model_name=selected_model,
         task=selected_task,
-        best_params=result.best_params,
+        best_params=best_params,
         preprocessing=result.get_pipeline_spec(),
         metrics=metrics,
         artifact_path=artifact_path,
@@ -823,26 +851,15 @@ def run_train(
     provenance["lineage"]["repository_snapshots"] = _repository_lineage(
         sid, provenance["dataset"]["sha256"]
     )
-    save_artifact(
-        sid,
-        "fitted_model",
-        str(artifact_path),
-        model_id=model_id,
-        metadata={
-            "artifact_schema_version": 1,
-            **artifact_record(artifact_path),
+    artifacts = [
+        {"kind": "fitted_model", "path": str(artifact_path), "metadata": artifact_record(artifact_path)},
+        {
+            "kind": "data_contract", "path": str(Path(file).expanduser().resolve()),
+            "metadata": {"contract": build_data_contract(df, target, features=feature_columns)},
         },
-    )
-    contract = build_data_contract(df, target, features=feature_columns)
-    save_artifact(
-        sid,
-        "data_contract",
-        str(Path(file).expanduser().resolve()),
-        model_id=model_id,
-        metadata={"contract": contract},
-    )
+    ]
     metadata = {
-        "model_name": selected_model, "task": selected_task, "best_params": result.best_params,
+        "model_name": selected_model, "task": selected_task, "best_params": best_params,
         "top_features": top_features, "decision_tree_summary": tree_summary, "optuna_top5": top5,
         "dataset_path": str(Path(file).expanduser().resolve()), "target_col": target,
         "feature_names": feature_columns,
@@ -867,7 +884,7 @@ def run_train(
             "model_name": selected_model, "task": selected_task,
             "selection_metric": selection_metric,
             "metric_direction": selection_direction,
-            **(result.best_params or {}),
+            **(best_params or {}),
         },
         tags={
             "stratum_sid": sid,
@@ -899,15 +916,16 @@ def run_train(
         },
     )
     metadata["tracking"] = tracking
-    save_run(sid, model_id, result, metrics, metadata=metadata)
+    save_run(sid, model_id, result, metrics, metadata=metadata, artifacts=artifacts)
     best = top5[0] if top5 else None
     optuna_summary = (
         f"Best trial #{best['number']} scored {best['value']:.5f} across {len(result.study.trials)} trials."
-        if best else "No tuning trial history is available."
+        if best else "No tuning trial history is available." if tune
+        else "No tuning: the model was fitted once with the given params."
     )
     return {
         "model_id": model_id, "sid": sid, "model_name": selected_model, "task": selected_task,
-        "metrics": metrics, "top_features": top_features, "best_params": result.best_params,
+        "metrics": metrics, "top_features": top_features, "best_params": best_params,
         "decision_tree_summary": tree_summary, "optuna_summary": optuna_summary,
         "model_path": str(artifact_path), "training_policy": training_policy,
         "split_metadata": split_metadata,

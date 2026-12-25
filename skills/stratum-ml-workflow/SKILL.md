@@ -105,6 +105,8 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
 - Call `stratum_split` and retain both returned `sid` and `split_id`. Pass both
   to `stratum_train` so training uses the persisted partition. Never imply that
   a random split is valid merely because the tool can create one.
+- To refit a known configuration, pass `params` to `stratum_train` instead of a
+  one-point search. `params` with `search_space` holds those values constant.
 - If an assurance plan exists, call `stratum_assurance_assess` against its
   exact dataset and saved `split_id` before training. Reuse the returned
   `experiment_id` when a session has multiple plans. Train only when the

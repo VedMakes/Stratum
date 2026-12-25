@@ -182,7 +182,20 @@ def _connect(db_path: str | Path | None = None) -> sqlite3.Connection:
     return conn
 
 
+# Raise this whenever _initialize gains a table or column.
+SCHEMA_VERSION = 1
+
+
 def _initialize(conn: sqlite3.Connection) -> None:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        conn.close()
+        raise RuntimeError(
+            f"The Stratum database uses schema version {version}, newer than this release supports "
+            f"({SCHEMA_VERSION}). Upgrade Stratum, or set STRATUM_HOME to a different folder."
+        )
+    if version == SCHEMA_VERSION:
+        return
     for statement in (
         CREATE_SESSIONS, CREATE_FLAGS, CREATE_RUNS, CREATE_ARTIFACTS,
         CREATE_DECISIONS, CREATE_JOURNAL, CREATE_EXPERIMENT_SPECS,
@@ -198,6 +211,7 @@ def _initialize(conn: sqlite3.Connection) -> None:
     decision_columns = {row[1] for row in conn.execute("PRAGMA table_info(decisions)")}
     if "safe_answers" not in decision_columns:
         conn.execute("ALTER TABLE decisions ADD COLUMN safe_answers TEXT DEFAULT '[]'")
+    conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     conn.commit()
 
 
@@ -717,8 +731,10 @@ def save_run(
     metrics: dict,
     *,
     metadata: dict | None = None,
+    artifacts: list[dict] | None = None,
     db_path: str | Path | None = None,
 ) -> None:
+    """Save a run and its artifact records in one transaction."""
     metadata = metadata or {}
     payload = {
         "model_id": model_id,
@@ -756,6 +772,8 @@ def save_run(
             f"INSERT OR REPLACE INTO runs ({', '.join(payload)}) VALUES ({', '.join('?' for _ in payload)})",
             values,
         )
+        for artifact in artifacts or []:
+            _insert_artifact(conn, sid, model_id=model_id, **artifact)
 
 
 def _decode_run(row: sqlite3.Row | None) -> dict | None:
@@ -789,6 +807,19 @@ def get_session_runs(sid: str, db_path: str | Path | None = None) -> list[dict]:
     return [_decode_run(row) for row in rows]
 
 
+def _insert_artifact(
+    conn: sqlite3.Connection, sid: str, kind: str, path: str,
+    model_id: str | None = None, metadata: dict | None = None,
+) -> str:
+    artifact_id = f"artifact_{uuid.uuid4().hex[:10]}"
+    artifact_metadata = {"artifact_schema_version": 1, **(metadata or {})}
+    conn.execute(
+        "INSERT INTO artifacts VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (artifact_id, sid, model_id, kind, path, json.dumps(json_safe(artifact_metadata)), _now()),
+    )
+    return artifact_id
+
+
 def save_artifact(
     sid: str,
     kind: str,
@@ -797,15 +828,8 @@ def save_artifact(
     metadata: dict | None = None,
     db_path: str | Path | None = None,
 ) -> str:
-    artifact_id = f"artifact_{uuid.uuid4().hex[:10]}"
-    artifact_metadata = dict(metadata or {})
-    artifact_metadata.setdefault("artifact_schema_version", 1)
     with _connect(db_path) as conn:
-        conn.execute(
-            "INSERT INTO artifacts VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (artifact_id, sid, model_id, kind, path, json.dumps(json_safe(artifact_metadata)), _now()),
-        )
-    return artifact_id
+        return _insert_artifact(conn, sid, kind, path, model_id, metadata)
 
 
 def get_artifacts(

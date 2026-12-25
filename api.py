@@ -94,20 +94,26 @@ def _validate_choices(choices, name):
         raise ValueError(f"Categorical search-space parameter '{name}' has duplicate choices.")
 
 
-def _configure_search_space(wrapper, search_space):
+def _check_param_names(wrapper, names, label):
+    estimator = getattr(wrapper, "_model", None)
+    if estimator is None or not hasattr(estimator, "get_params"):
+        raise ValueError("The selected model does not expose tunable estimator parameters.")
+    supported = wrapper._parameter_names()
+    unknown = [name for name in names if not isinstance(name, str) or name not in supported]
+    if unknown:
+        raise ValueError(f"Unsupported {label} parameter(s) for this model: {unknown}.")
+
+
+def _configure_search_space(wrapper, search_space, mode="replace"):
+    if mode not in {"replace", "extend"}:
+        raise ValueError("search_space_mode must be 'replace' or 'extend'.")
     if search_space is None:
         return None
     if not isinstance(search_space, Mapping) or not search_space:
         raise ValueError("search_space must be a non-empty mapping of model parameter names to ranges.")
     if len(search_space) > 30:
         raise ValueError("search_space may contain at most 30 parameters.")
-    estimator = getattr(wrapper, "_model", None)
-    if estimator is None or not hasattr(estimator, "get_params"):
-        raise ValueError("The selected model does not expose tunable estimator parameters.")
-    supported = set(estimator.get_params(deep=False))
-    unknown = [name for name in search_space if not isinstance(name, str) or name not in supported]
-    if unknown:
-        raise ValueError(f"Unsupported search-space parameter(s) for this model: {unknown}.")
+    _check_param_names(wrapper, search_space, "search-space")
 
     dimensions = {}
     normalized = {}
@@ -117,8 +123,20 @@ def _configure_search_space(wrapper, search_space):
         dimension, spec = _search_dimension(value, name)
         dimensions[name] = dimension
         normalized[name] = spec
-    wrapper.param_search_space = dimensions
+    wrapper.param_search_space = (
+        {**wrapper.param_search_space, **dimensions} if mode == "extend" else dimensions
+    )
     return normalized
+
+
+def _hold_fixed(wrapper, params, search_space):
+    if not isinstance(params, Mapping):
+        raise ValueError("params must be a mapping of model parameter names to values.")
+    overlap = sorted(set(params) & set(search_space or {}))
+    if overlap:
+        raise ValueError(f"Parameters cannot be both fixed and searched: {overlap}.")
+    _check_param_names(wrapper, params, "fixed")
+    wrapper.param_search_space = {**wrapper.param_search_space, **params}
 
 
 def train(
@@ -134,6 +152,7 @@ def train(
     metric_response=None,
     params=None,
     search_space=None,
+    search_space_mode="replace",
     n_trials=None,
     timeout=None,
     crossval=None,
@@ -161,7 +180,11 @@ def train(
         if tune and crossval is not None:
             wrapper.opt_crossval = crossval
 
-    normalized_search_space = _configure_search_space(wrapper, search_space)
+    normalized_search_space = _configure_search_space(wrapper, search_space, search_space_mode)
+    if params and tune:
+        _hold_fixed(wrapper, params, search_space)
+    elif params and isinstance(model, str):
+        _check_param_names(wrapper, params, "fixed")
 
     if cv_splitter is not None:
         if not tune:
