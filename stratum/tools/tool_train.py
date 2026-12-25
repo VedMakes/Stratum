@@ -90,7 +90,7 @@ from ..session import (
     save_evaluation_use,
     save_run,
 )
-from ..provenance import artifact_record, build_run_provenance
+from ..provenance import artifact_record, build_run_provenance, compact_provenance
 from ..assurance import ASSURANCE_POLICY_VERSION, EvaluationUse
 
 MAX_TUNING_TRIALS = 500
@@ -912,6 +912,6 @@ def run_train(
         "model_path": str(artifact_path), "training_policy": training_policy,
         "split_metadata": split_metadata,
         "evaluation": evaluation,
-        "provenance": provenance,
+        "provenance": compact_provenance(provenance),
         "tracking": tracking,
     }

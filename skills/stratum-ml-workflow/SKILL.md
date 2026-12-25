@@ -144,6 +144,13 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
   shift or model-performance evaluation. Recommend labeled validation when
   performance is the concern.
 
+- `stratum_status` is compact; request `detail=true` only when provenance or
+  full artifact metadata is needed. `stratum_predict` returns a row preview, so
+  pass `output_path` for complete predictions. Ask the user before choosing a
+  `threshold` or `positive_label` that changes which cases are flagged.
+- `stratum_profile` withholds sensitive or identifying values. Pass
+  `include_values=true` only when the user agrees to expose them.
+
 ## Keep Claims Bounded
 
 - Describe summaries and associations as descriptive unless the study design

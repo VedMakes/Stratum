@@ -135,6 +135,16 @@ def build_drift_reference(df: pd.DataFrame, feature_names: list[str]) -> dict:
     return reference
 
 
+def compact_provenance(provenance: dict) -> dict:
+    """Provenance for tool responses, without the per-column detail kept in the run record."""
+    dataset = provenance.get("dataset")
+    if not isinstance(dataset, dict):
+        return provenance
+    return {**provenance, "dataset": {
+        key: value for key, value in dataset.items() if key not in {"columns", "drift_reference"}
+    }}
+
+
 def verify_run_artifact(run: dict) -> dict:
     provenance = run.get("provenance") or {}
     record = provenance.get("artifact") or {}

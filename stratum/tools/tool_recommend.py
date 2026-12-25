@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from ..common import json_safe
 from ..session import log_event, save_artifact
-from .tool_status import run_status
+from .tool_status import session_status
 
 
 def _model_artifacts(status: dict, kind: str, model_id: str) -> list[dict]:
@@ -36,7 +36,7 @@ def _recommendation(
 
 
 def run_recommend(sid: str | None = None, file: str | None = None) -> dict:
-    status = run_status(sid=sid, file=file)
+    status = session_status(sid=sid, file=file)
     if "error" in status:
         return status
 

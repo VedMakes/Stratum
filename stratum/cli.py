@@ -21,6 +21,7 @@ def _parser() -> argparse.ArgumentParser:
     profile.add_argument("--target")
     profile.add_argument("--sid")
     profile.add_argument("--new-session", action="store_true", help="Do not reuse this file's latest session.")
+    profile.add_argument("--include-values", action="store_true", help="Show values for withheld columns.")
     profile.add_argument("--goal", help="Optional concise analytical question to save in the local session.")
 
     audit = commands.add_parser("audit", help="Inspect a dataset for modelling risks.")
@@ -129,7 +130,8 @@ def _execute(args: argparse.Namespace) -> dict:
     if args.command == "profile":
         from .data.profiler import run_profile
 
-        return run_profile(args.file, target=args.target, sid=args.sid, goal=args.goal, new_session=args.new_session)
+        return run_profile(args.file, target=args.target, sid=args.sid, goal=args.goal,
+                           new_session=args.new_session, include_values=args.include_values)
     if args.command == "audit":
         from .tools.tool_audit import run_audit
 

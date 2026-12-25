@@ -5,7 +5,7 @@ from ..data.contracts import build_data_contract, compare_to_contract
 from ..session import get_artifacts, get_run, save_artifact
 
 
-def _latest_contract(sid: str, model_id: str | None = None) -> dict | None:
+def latest_contract(sid: str, model_id: str | None = None) -> dict | None:
     artifacts = get_artifacts(sid, "data_contract")
     if model_id:
         artifacts = [item for item in artifacts if item.get("model_id") == model_id] or artifacts
@@ -39,7 +39,7 @@ def run_schema_check(
         contract = build_data_contract(ref, target)
         contract_source = reference_file
     elif run:
-        contract = _latest_contract(run["sid"], model_id)
+        contract = latest_contract(run["sid"], model_id)
         if contract is None:
             contract = {
                 "target": run.get("target_col"),
@@ -51,7 +51,7 @@ def run_schema_check(
             }
         contract_source = model_id
     elif sid:
-        contract = _latest_contract(sid)
+        contract = latest_contract(sid)
         contract_source = sid
     else:
         return {"error": "Provide model_id, sid, or reference_file to choose a schema contract."}

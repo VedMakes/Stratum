@@ -827,6 +827,13 @@ def get_artifacts(
     return result
 
 
+def get_artifacts_by_kind(kind: str, db_path: str | Path | None = None) -> list[dict]:
+    """Artifacts of one kind across every session."""
+    with _connect(db_path) as conn:
+        rows = conn.execute("SELECT * FROM artifacts WHERE kind = ?", (kind,)).fetchall()
+    return [dict(row) for row in rows]
+
+
 def log_event(
     sid: str,
     actor: str,

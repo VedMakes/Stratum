@@ -126,7 +126,7 @@ def test_predict_scores_rows_and_writes_output(tmp_path):
     assert result["class_distribution"] == {"1": 2, "0": 1}
     assert result["high_confidence_positives"] == 1
     assert result["predictions"][1] == {
-        "row_index": 1, "prediction": 1, "confidence": .91
+        "row_index": 1, "prediction": 1, "confidence": .91, "positive_probability": .91
     }
     assert output.exists()
     written = pd.read_csv(output)

@@ -465,6 +465,16 @@ coordination, not a distributed database or high-availability deployment.
    repeated stratified/group folds for IID/group data, or ordered walk-forward
    folds with the saved gap for temporal data. Predefined partitions are not
    randomly re-split.
+   `stratum_status` returns a compact view of the 20 most recent runs and
+   artifacts with totals; pass `detail=true` for full provenance and metadata.
+   `stratum_profile` withholds the values of identifier-like, personal-data and
+   high-cardinality columns unless `include_values=true` (CLI:
+   `--include-values`) is passed.
+   `stratum_predict` returns a preview of rows (10 when `output_path` is given,
+   otherwise 100; `max_rows` allows up to 1000). For classifiers, choose
+   `positive_label` and `threshold`; `output_columns` selects what the CSV
+   contains. An existing file is replaced only with `overwrite=true`, and only
+   when Stratum wrote it.
 7. Score new data with `stratum_predict`, monitor drift with
    `stratum_drift_current`, compare runs with `stratum_compare`, export with
    `stratum_export`, and summarize the trail with `stratum_report`.

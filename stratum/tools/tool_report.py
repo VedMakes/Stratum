@@ -5,7 +5,7 @@ from ..claims import build_claim_register
 from ..session import (
     get_artifacts, get_decisions, get_experiment_specs, get_flags, get_journal,
 )
-from .tool_status import run_status
+from .tool_status import session_status, shareable_metadata
 
 
 def _latest_by_kind(artifacts: list[dict], kinds: set[str]) -> dict:
@@ -18,7 +18,7 @@ def _latest_by_kind(artifacts: list[dict], kinds: set[str]) -> dict:
 
 
 def run_report(sid: str | None = None, file: str | None = None) -> dict:
-    status = run_status(sid=sid, file=file)
+    status = session_status(sid=sid, file=file)
     if "error" in status:
         return status
     artifacts = get_artifacts(status["sid"])
@@ -35,7 +35,7 @@ def run_report(sid: str | None = None, file: str | None = None) -> dict:
             "model_id": artifact["model_id"],
             "path": artifact["path"],
             "created_at": artifact["created_at"],
-            "summary": artifact.get("metadata", {}),
+            "summary": shareable_metadata(artifact),
         }
         for kind, artifact in latest.items()
     }

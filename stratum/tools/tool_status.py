@@ -4,6 +4,7 @@ from pathlib import Path
 
 from ..assurance import ASSURANCE_POLICY_VERSION
 from ..common import json_safe
+from ..provenance import compact_provenance
 from ..scoring import validated_metric_result
 from ..data.splitter import file_sha256
 from ..integrations import PROVIDER_CAPABILITIES
@@ -281,7 +282,52 @@ def run_sessions(limit: int = 20) -> dict:
     return json_safe({"sessions": list_sessions(limit)})
 
 
-def run_status(sid: str | None = None, file: str | None = None) -> dict:
+RECENT_LIMIT = 20
+_DETAIL_ONLY_RUN_FIELDS = (
+    "provenance", "preprocessing", "decision_tree_summary", "lineage", "feature_names",
+    "operational",
+)
+
+
+def shareable_metadata(artifact: dict) -> dict:
+    """Artifact metadata without the raw category values a data contract stores."""
+    metadata = artifact.get("metadata") or {}
+    contract = metadata.get("contract")
+    if not isinstance(contract, dict):
+        return metadata
+    return {**metadata, "contract": {
+        "rows": contract.get("rows"), "target": contract.get("target"),
+        "features": contract.get("features"),
+    }}
+
+
+def run_status(sid: str | None = None, file: str | None = None, detail: bool = False) -> dict:
+    status = session_status(sid=sid, file=file)
+    if detail or "error" in status:
+        return status
+    runs, artifacts = status["runs"], status["artifacts"]
+    recent = runs[-RECENT_LIMIT:]
+    # The winner stays visible even when it is older than the recent window.
+    if status["best_model"] and all(run["model_id"] != status["best_model"] for run in recent):
+        recent = [run for run in runs if run["model_id"] == status["best_model"]] + recent
+    status["runs"] = [
+        {
+            **{key: value for key, value in run.items() if key not in _DETAIL_ONLY_RUN_FIELDS},
+            "feature_count": len(run["feature_names"]),
+            "top_features": run["top_features"][:5],
+        }
+        for run in recent
+    ]
+    status["artifacts"] = [
+        {key: value for key, value in artifact.items() if key != "metadata"}
+        for artifact in artifacts[-RECENT_LIMIT:]
+    ]
+    status["totals"] = {"runs": len(runs), "artifacts": len(artifacts)}
+    status["detail_hint"] = "Summaries only. Pass detail=true for provenance, preprocessing and artifact metadata."
+    return status
+
+
+def session_status(sid: str | None = None, file: str | None = None) -> dict:
     session = get_session(sid) if sid else None
     if session is None and file:
         session = get_session_by_file(file)
@@ -344,7 +390,7 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
             "evaluation_warnings": (run.get("evaluation") or {}).get("warnings", []),
             "selection": (run.get("training_policy") or {}).get("selection"),
             "operational": (run.get("evaluation") or {}).get("operational"),
-            "provenance": run.get("provenance") or {},
+            "provenance": compact_provenance(run.get("provenance") or {}),
             "metrics": run.get("metrics") or {},
             "tracking": run.get("tracking"),
             "top_features": run.get("top_features") or [],
@@ -383,7 +429,9 @@ def run_status(sid: str | None = None, file: str | None = None) -> dict:
         "baseline_score": baseline_value if comparable else None,
         "improvement": improvement,
         "baseline_source": baseline_source if comparable else None,
-        "artifacts": artifacts,
+        "artifacts": [
+            {**artifact, "metadata": shareable_metadata(artifact)} for artifact in artifacts
+        ],
         "evaluation_uses": get_evaluation_uses(sid),
         "candidate_freezes": candidate_freezes,
         "assurance_policy_version": ASSURANCE_POLICY_VERSION,

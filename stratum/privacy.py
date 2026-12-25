@@ -9,7 +9,8 @@ import pandas as pd
 PII_PATTERNS = [
     r"email", r"phone", r"mobile", r"ssn", r"social.?security", r"dob", r"birth",
     r"address", r"street", r"zip", r"postcode", r"passport", r"license",
-    r"national.?id", r"\bname\b", r"first.?name", r"last.?name", r"surname",
+    r"national.?id", r"\bname\b",
+    r"(?:full|user|customer|client|patient|member|employee|person|contact)[_ -]?name", r"first.?name", r"last.?name", r"surname",
     r"\b(?:customer|client|patient|member|user|account|employee|person)[_ -]?(?:id|number|no)\b",
     r"\b(?:id|uuid|guid|identifier|record[_ -]?id)\b",
 ]
@@ -49,6 +50,22 @@ def pii_name_map(columns) -> dict[str, str]:
             mapping[text] = f"pii_column_{index}"
             index += 1
     return mapping
+
+
+def values_withheld_reason(name: str, series: pd.Series) -> str | None:
+    """Why a column's raw values stay out of tool responses, or None when they may be shown."""
+    if PII_RE.search(str(name)):
+        return "column name suggests personal data"
+    values = series.dropna()
+    if pd.api.types.is_numeric_dtype(values):
+        return None
+    text = values.astype(str)
+    if any(text.str.contains(pattern, regex=True).any() for pattern in (EMAIL_RE, SSN_RE, UUID_RE)):
+        return "values look like personal identifiers"
+    n_unique = text.nunique()
+    if n_unique > 50 or n_unique * 2 > max(len(text), 2):
+        return "mostly distinct values may identify individual rows"
+    return None
 
 
 def redact_context(value: Any, columns) -> Any:

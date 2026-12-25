@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import itertools
-import warnings
 
 import numpy as np
 import pandas as pd
@@ -9,22 +8,8 @@ from scipy.stats import chi2_contingency, pointbiserialr
 
 from ..common import json_safe, load_csv
 from ..session import ensure_session, find_reusable_session, get_journal, log_event, save_artifact, set_session_goal
-from .contracts import build_data_contract
-
-
-def detect_datetime_columns(df: pd.DataFrame) -> list[str]:
-    candidates = df.select_dtypes(include=["object", "string"]).columns
-    datetime_cols = []
-    for col in candidates:
-        sample = df[col].dropna().head(50)
-        if sample.empty:
-            continue
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            parsed = pd.to_datetime(sample, errors="coerce")
-        if parsed.notna().mean() >= .8:
-            datetime_cols.append(str(col))
-    return datetime_cols
+from ..privacy import values_withheld_reason
+from .contracts import build_data_contract, detect_datetime_columns
 
 
 def _cramers_v(x: pd.Series, y: pd.Series) -> float:
@@ -151,7 +136,7 @@ def detect_constant_and_quasi_constant(
 
 def run_profile(
     file: str, target: str | None = None, sid: str | None = None, goal: str | None = None,
-    new_session: bool = False,
+    new_session: bool = False, include_values: bool = False,
 ) -> dict:
     if new_session and sid:
         return {"error": "Pass either sid or new_session, not both."}
@@ -183,7 +168,10 @@ def run_profile(
             "null_pct": round(float(series.isna().mean() * 100), 4),
             "n_unique": int(series.nunique(dropna=True)),
         }
-        if pd.api.types.is_numeric_dtype(series):
+        withheld = None if include_values else values_withheld_reason(name, series)
+        if withheld:
+            item["values_withheld"] = withheld
+        elif pd.api.types.is_numeric_dtype(series):
             clean = series.dropna()
             std = float(clean.std()) if len(clean) > 1 else 0.0
             item.update({
@@ -199,8 +187,8 @@ def run_profile(
         else:
             counts = series.fillna("<null>").astype(str).value_counts().head(5)
             item["top_values"] = [{"value": value, "count": int(count)} for value, count in counts.items()]
-            if item["n_unique"] > 50:
-                item["high_cardinality"] = True
+        if not pd.api.types.is_numeric_dtype(series) and item["n_unique"] > 50:
+            item["high_cardinality"] = True
         columns.append(item)
     numeric = df.select_dtypes(include=np.number)
     correlations = []
@@ -212,7 +200,7 @@ def run_profile(
                 correlations.append({"col_a": str(a), "col_b": str(b), "r": float(value)})
         correlations.sort(key=lambda item: abs(item["r"]), reverse=True)
     contract = build_data_contract(df, target)
-    save_artifact(sid, "data_contract", file, metadata={"contract": contract})
+    contract_id = save_artifact(sid, "data_contract", file, metadata={"contract": contract})
     result = {
         "sid": sid,
         "session_reused": reused is not None,
@@ -223,7 +211,7 @@ def run_profile(
         "datetime_columns": detect_datetime_columns(df),
         "missing_patterns": profile_missing_patterns(df),
         "quasi_constant_columns": detect_constant_and_quasi_constant(df),
-        "data_contract": contract,
+        "data_contract": {"artifact_id": contract_id, "columns": len(contract["columns"])},
     }
     if target and target in df.columns:
         result["target_relationships"] = profile_target_relationship(df, target)

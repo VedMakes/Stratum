@@ -5,12 +5,14 @@ import warnings
 
 import pandas as pd
 
+from ..privacy import PII_RE
+
 
 MAX_CATEGORIES = 50
 
 
-def _detect_datetime_columns(df: pd.DataFrame) -> set[str]:
-    columns = set()
+def detect_datetime_columns(df: pd.DataFrame) -> list[str]:
+    columns = []
     for col in df.select_dtypes(include=["object", "string"]).columns:
         sample = df[col].dropna().head(50)
         if sample.empty:
@@ -18,9 +20,11 @@ def _detect_datetime_columns(df: pd.DataFrame) -> set[str]:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
             parsed = pd.to_datetime(sample, errors="coerce")
+        # Bare month or weekday names parse, but have no year to order them by.
+        parsed = parsed.where(sample.astype(str).str.contains(r"\d"))
         if parsed.notna().mean() >= .8:
-            columns.add(str(col))
-    columns.update(
+            columns.append(str(col))
+    columns.extend(
         str(col) for col in df.columns
         if pd.api.types.is_datetime64_any_dtype(df[col])
     )
@@ -31,7 +35,7 @@ def build_data_contract(
     df: pd.DataFrame, target: str | None = None, features: list[str] | None = None
 ) -> dict:
     selected = features or [col for col in df.columns if col != target]
-    datetime_cols = _detect_datetime_columns(df)
+    datetime_cols = set(detect_datetime_columns(df))
     columns = {}
     for col in selected:
         if col not in df.columns:
@@ -165,7 +169,8 @@ def compare_to_contract(
                 issues.append(_issue(
                     "warning", "unseen_categories", col,
                     f"Column '{col}' has {len(unseen)} unseen categor(ies).",
-                    unseen_categories=unseen[:20],
+                    **({"values_withheld": "column name suggests personal data"}
+                       if PII_RE.search(str(col)) else {"unseen_categories": unseen[:20]}),
                 ))
 
     blockers = sum(item["severity"] == "blocker" for item in issues)
