@@ -20,6 +20,7 @@ def _parser() -> argparse.ArgumentParser:
     profile.add_argument("file")
     profile.add_argument("--target")
     profile.add_argument("--sid")
+    profile.add_argument("--new-session", action="store_true", help="Do not reuse this file's latest session.")
     profile.add_argument("--goal", help="Optional concise analytical question to save in the local session.")
 
     audit = commands.add_parser("audit", help="Inspect a dataset for modelling risks.")
@@ -96,6 +97,9 @@ def _parser() -> argparse.ArgumentParser:
     artifacts.add_argument("--sid")
     artifacts.add_argument("--file")
 
+    sessions = commands.add_parser("sessions", help="List recent local sessions.")
+    sessions.add_argument("--limit", type=int, default=20)
+
     commands.add_parser(
         "skill", help="Print the path to Stratum's bundled agent workflow skill."
     )
@@ -125,7 +129,7 @@ def _execute(args: argparse.Namespace) -> dict:
     if args.command == "profile":
         from .data.profiler import run_profile
 
-        return run_profile(args.file, target=args.target, sid=args.sid, goal=args.goal)
+        return run_profile(args.file, target=args.target, sid=args.sid, goal=args.goal, new_session=args.new_session)
     if args.command == "audit":
         from .tools.tool_audit import run_audit
 
@@ -191,6 +195,10 @@ def _execute(args: argparse.Namespace) -> dict:
         from .tools.tool_report import run_report
 
         return run_report(sid=args.sid, file=args.file)
+    if args.command == "sessions":
+        from .tools.tool_status import run_sessions
+
+        return run_sessions(limit=args.limit)
     if args.command == "artifacts":
         from .session import get_artifacts
         from .tools.tool_status import run_status

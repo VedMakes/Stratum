@@ -587,6 +587,31 @@ def get_session_by_file(file: str, db_path: str | Path | None = None) -> dict | 
     return dict(row) if row else None
 
 
+def find_reusable_session(
+    file: str, target: str | None = None, db_path: str | Path | None = None
+) -> dict | None:
+    """Latest session for this file whose target is unset or compatible with the requested one."""
+    path = str(Path(file).expanduser().resolve())
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            """SELECT * FROM sessions WHERE dataset_path = ?
+               AND (? = '' OR COALESCE(target_col, '') IN ('', ?))
+               ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+            (path, target or "", target or ""),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_sessions(limit: int = 20, db_path: str | Path | None = None) -> list[dict]:
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """SELECT s.*, (SELECT COUNT(*) FROM runs r WHERE r.sid = s.sid) AS run_count
+               FROM sessions s ORDER BY s.created_at DESC, s.rowid DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def ensure_session(
     sid: str | None, dataset_path: str = "", target_col: str = "", goal: str = ""
 ) -> tuple[str | None, dict | None]:

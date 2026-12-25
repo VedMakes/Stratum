@@ -14,7 +14,9 @@ from stratum.tools.tool_status import run_status
 
 
 def test_decision_lifecycle_blocks_and_records_journal(tmp_path):
-    sid = create_session(str(tmp_path / "data.csv"), "target")
+    source = tmp_path / "data.csv"
+    source.write_text("feature,target\n1,0\n2,1\n")
+    sid = create_session(str(source), "target")
     created = run_create_decision(
         sid,
         "metric_preference",

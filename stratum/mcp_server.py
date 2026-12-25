@@ -8,6 +8,7 @@ import os
 import queue
 import sys
 import threading
+import traceback
 from typing import Any
 
 from .integrations.mlflow_tracing import trace_operation
@@ -45,7 +46,7 @@ from .tools.tool_segments import run_segments
 from .tools.tool_group_evaluation import run_group_evaluation
 from .tools.tool_split import run_split
 from .tools.tool_stability import run_stability
-from .tools.tool_status import run_status
+from .tools.tool_status import run_sessions, run_status
 from .tools.tool_train import run_train
 from .tools.tool_validate import run_validate
 
@@ -85,6 +86,7 @@ HANDLERS = {
     "stratum_compare": run_compare,
     "stratum_export": run_export,
     "stratum_status": run_status,
+    "stratum_sessions": run_sessions,
     "stratum_report": run_report,
 }
 
@@ -132,10 +134,18 @@ async def _run_sync_handler(name: str, handler, arguments: dict[str, Any]) -> An
         _SYNC_TOOL_CAPACITY.release()
 
 
+def _error(code: str, message: str, hint: str) -> dict:
+    return {"error": message, "error_code": code, "hint": hint}
+
+
 async def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> dict:
     handler = HANDLERS.get(name)
     if handler is None:
-        return {"error": f"Unknown tool: {name}"}
+        return _error("unknown_tool", f"Unknown tool: {name}", "List the server's tools for valid names.")
+    try:
+        inspect.signature(handler).bind(**(arguments or {}))
+    except TypeError as exc:
+        return _error("invalid_input", f"Invalid input: {exc}", f"Check the arguments against the {name} input schema.")
     try:
         if inspect.iscoroutinefunction(handler):
             with trace_operation(name, arguments or {}) as trace:
@@ -146,13 +156,22 @@ async def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> d
             result = await _run_sync_handler(name, handler, arguments or {})
             if inspect.isawaitable(result):
                 result = await result
+        if isinstance(result, dict) and "error" in result:
+            # Gates name the action that clears them; other handler errors are plain rejections.
+            code = "workflow_blocked" if "recommended_action" in result else "request_failed"
+            result.setdefault("error_code", code)
         return result
     except FileNotFoundError as exc:
-        return {"error": f"File not found: {exc}"}
-    except (TypeError, ValueError) as exc:
-        return {"error": f"Invalid input: {exc}"}
+        return _error("file_not_found", f"File not found: {exc}", "Pass the absolute path of an existing local file.")
+    except ValueError as exc:
+        traceback.print_exc(file=sys.stderr)
+        return _error("invalid_input", f"Invalid input: {exc}", f"Check the arguments against the {name} input schema.")
     except Exception as exc:
-        return {"error": f"Internal error: {type(exc).__name__}: {exc}"}
+        traceback.print_exc(file=sys.stderr)
+        return _error(
+            "internal_error", f"Internal error: {type(exc).__name__}: {exc}",
+            "This is a Stratum bug, not a problem with the arguments; the traceback is in the server's stderr.",
+        )
 
 
 def create_server():

@@ -15,7 +15,8 @@ from stratum.schemas import ALL_TOOLS
 
 def test_unknown_tool_is_structured_error():
     result = asyncio.run(dispatch_tool("missing", {}))
-    assert result == {"error": "Unknown tool: missing"}
+    assert result["error"] == "Unknown tool: missing"
+    assert result["error_code"] == "unknown_tool"
 
 
 def test_all_tools_have_handlers():
@@ -78,7 +79,29 @@ def test_sync_handler_exceptions_keep_structured_error_mapping(monkeypatch):
 
     result = asyncio.run(dispatch_tool("test_invalid_handler"))
 
-    assert result == {"error": "Invalid input: bad request"}
+    assert result["error"] == "Invalid input: bad request"
+    assert result["error_code"] == "invalid_input"
+
+
+def test_handler_bugs_are_not_reported_as_bad_arguments(monkeypatch, capsys):
+    from stratum.mcp_server import HANDLERS
+
+    def buggy_handler():
+        return len(None)
+
+    monkeypatch.setitem(HANDLERS, "test_buggy_handler", buggy_handler)
+
+    bug = asyncio.run(dispatch_tool("test_buggy_handler"))
+    bad_argument = asyncio.run(dispatch_tool("test_buggy_handler", {"nope": 1}))
+
+    assert bug["error_code"] == "internal_error"
+    assert "Traceback" in capsys.readouterr().err
+    assert bad_argument["error_code"] == "invalid_input"
+
+
+def test_every_handler_error_has_a_code():
+    missing = asyncio.run(dispatch_tool("stratum_status", {"sid": "nope"}))
+    assert missing["error_code"] == "request_failed"
 
 
 def test_cancelling_request_waits_for_running_handler_before_next_tool(monkeypatch):

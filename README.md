@@ -309,7 +309,9 @@ coordination, not a distributed database or high-availability deployment.
    known. The goal is stored locally as session context, not as a conversation
    transcript. For an existing session, call `stratum_status` with its `sid` or
    exact dataset path first. Status reads existing sessions and does not create
-   one.
+   one. Profiling the same file and target again reuses its latest session; pass
+   `new_session=true` (CLI: `--new-session`) for a separate one.
+   `stratum_sessions` (CLI: `stratum sessions`) lists recent sessions.
 2. Audit data risks with `stratum_audit`, `stratum_leakage_deep`,
    `stratum_label_quality`, `stratum_join_check`, and `stratum_schema_check`.
    For join lineage, first profile the actual joined CSV, then call
@@ -331,7 +333,11 @@ coordination, not a distributed database or high-availability deployment.
    adjusted p-values. These are observational associations, not causal effects
    or evidence that a feature is available at prediction time. The tool does
    not scan every column automatically.
-4. Use `stratum_next_action`, `stratum_decisions`, `stratum_create_decision`, and
+4. `stratum_next_action` derives the next step from the session's saved audit,
+   split, assurance, and run records, and returns a `next_call` with known
+   arguments and the choices still needed. To hold training until the user
+   agrees, record a blocking decision.
+   Use `stratum_decisions`, `stratum_create_decision`, and
    `stratum_resolve_decision` when the agent needs user judgement.
    After a saved run, `stratum_recommend` can summarize evidence-linked next
    steps. Recommendations are not user decisions and never execute experiments;
@@ -405,7 +411,9 @@ coordination, not a distributed database or high-availability deployment.
    task metrics across a selected column with `stratum_group_evaluation`, and
    estimate fold spread with `stratum_stability`. Group evaluation reports
    support thresholds and is descriptive, not a fairness or causal assessment.
-   Training defaults to accuracy for classification and RMSE for regression;
+   Training defaults to accuracy for classification and RMSE for regression,
+   but refuses a severely imbalanced target (smallest class under a tenth of
+   the largest) until a metric is passed explicitly;
    pass `metric` and optionally `metric_direction` to state another tuning
    objective. The chosen objective is saved separately from holdout metrics.
    With the `assurance` extra installed, new runs are logged to a local MLflow
@@ -471,6 +479,7 @@ prediction, and export blocked until the decision is safely resolved.
 Session and decision tools:
 
 - `stratum_status`
+- `stratum_sessions`
 - `stratum_next_action`
 - `stratum_create_decision`
 - `stratum_decisions`

@@ -95,6 +95,7 @@ from ..assurance import ASSURANCE_POLICY_VERSION, EvaluationUse
 
 MAX_TUNING_TRIALS = 500
 MAX_TUNING_TIMEOUT_SECONDS = 3600
+SEVERE_IMBALANCE_RATIO = .1
 
 
 def _error_summary(result, X_test: pd.DataFrame, y_test: pd.Series, task: str) -> str:
@@ -291,7 +292,7 @@ def _baseline_evaluation(
         if test_classes - train_classes:
             warnings.append("Holdout contains target class(es) absent from training; they cannot be learned.")
         train_counts = pd.Series(y_train).value_counts()
-        if len(train_counts) > 1 and float(train_counts.min() / train_counts.max()) < .1:
+        if len(train_counts) > 1 and float(train_counts.min() / train_counts.max()) < SEVERE_IMBALANCE_RATIO:
             warnings.append("Training classes are highly imbalanced; inspect per-class recall and PR-AUC.")
 
     return {
@@ -590,6 +591,22 @@ def run_train(
     X_test = X_test[feature_columns]
     if selected_task == "classification" and y_train.nunique(dropna=True) < 2:
         return {"error": "Training split must contain at least two target classes."}
+    if selected_task == "classification" and metric is None:
+        shares = y_train.value_counts(normalize=True)
+        if shares.min() / shares.max() < SEVERE_IMBALANCE_RATIO:
+            return {
+                "error": (
+                    "The target is severely imbalanced and no metric was chosen. Always predicting the "
+                    f"majority class would score {shares.max():.1%} accuracy. Ask the user which errors "
+                    "matter, then pass metric explicitly (accuracy is allowed if it is intended)."
+                ),
+                "error_code": "metric_required",
+                "sid": sid,
+                "recommended_action": "ask_user",
+                "majority_class_accuracy": float(shares.max()),
+                "smallest_class_rows": int(y_train.value_counts().min()),
+                "metric_examples": ["balanced_accuracy", "f1_macro", "accuracy"],
+            }
     cv_splitter = None
     cv_groups = None
     validation_plan = (active_spec or {}).get("validation_plan")
@@ -698,6 +715,11 @@ def run_train(
             selection_metric=selection_metric,
             selection_direction=selection_direction,
         )
+        if not split_id:
+            evaluation["warnings"].append(
+                f"No split_id was given, so Stratum held out a {split_metadata['strategy']} 20% of rows (seed 42). "
+                "If rows share entities or follow time order, create a group or temporal split with stratum_split."
+            )
         if not active_spec and not audit_artifacts:
             evaluation["warnings"].append(
                 "Pre-training audit was not assessed. This exploratory run may include unreviewed leakage or ID features."

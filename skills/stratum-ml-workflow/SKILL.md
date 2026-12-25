@@ -37,6 +37,7 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
 
 ## Start Or Resume
 
+- When resuming without a session ID or path, call `stratum_sessions` to find it.
 - When resuming and the session ID or exact dataset path is known, call
   `stratum_status` first and carry its `sid` forward. Status only reads an
   existing session; it does not create one. If no session exists yet, call
@@ -75,6 +76,8 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
   answer with `stratum_resolve_decision`.
 - Do not paraphrase an answer into a safe option, resolve a decision on the
   user's behalf, or continue a protected operation while blockers remain.
+- If the user says not to train yet, record it with `stratum_create_decision` as
+  a blocking decision; the saved goal text alone does not stop training.
 - Use `stratum_next_action` or `stratum_decisions` to confirm the workflow
   state when uncertain.
 

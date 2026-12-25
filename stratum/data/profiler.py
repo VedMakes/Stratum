@@ -8,7 +8,7 @@ import pandas as pd
 from scipy.stats import chi2_contingency, pointbiserialr
 
 from ..common import json_safe, load_csv
-from ..session import ensure_session, get_journal, log_event, save_artifact, set_session_goal
+from ..session import ensure_session, find_reusable_session, get_journal, log_event, save_artifact, set_session_goal
 from .contracts import build_data_contract
 
 
@@ -150,12 +150,19 @@ def detect_constant_and_quasi_constant(
 
 
 def run_profile(
-    file: str, target: str | None = None, sid: str | None = None, goal: str | None = None
+    file: str, target: str | None = None, sid: str | None = None, goal: str | None = None,
+    new_session: bool = False,
 ) -> dict:
+    if new_session and sid:
+        return {"error": "Pass either sid or new_session, not both."}
     df, error = load_csv(file, target)
     if error:
         return error
     question = goal.strip()[:1000] if goal and goal.strip() else ""
+    reused = None
+    if not sid and not new_session:
+        reused = find_reusable_session(file, target)
+        sid = reused["sid"] if reused else None
     sid, error = ensure_session(sid, file, target or "", question)
     if error:
         return error
@@ -208,6 +215,7 @@ def run_profile(
     save_artifact(sid, "data_contract", file, metadata={"contract": contract})
     result = {
         "sid": sid,
+        "session_reused": reused is not None,
         "shape": [int(df.shape[0]), int(df.shape[1])],
         "memory_mb": round(float(df.memory_usage(deep=True).sum() / 1e6), 4),
         "columns": columns,

@@ -16,6 +16,7 @@ from ..session import (
     get_evaluation_uses,
     get_journal,
     get_resolved_flags,
+    list_sessions,
     get_flags,
     get_session,
     get_session_by_file,
@@ -272,6 +273,12 @@ def _refresh_assessment_freshness(sid: str, dataset_path: str, records: dict) ->
         "status": "stale" if any(item["status"] == "stale" for item in checks) else "current",
         "assessments": checks,
     }
+
+
+def run_sessions(limit: int = 20) -> dict:
+    if type(limit) is not int or not 1 <= limit <= 100:
+        return {"error": "limit must be an integer from 1 to 100."}
+    return json_safe({"sessions": list_sessions(limit)})
 
 
 def run_status(sid: str | None = None, file: str | None = None) -> dict:
