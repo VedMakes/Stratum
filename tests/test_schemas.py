@@ -1,5 +1,7 @@
 import json
+from dataclasses import MISSING, fields
 
+from stratum.assurance import ExperimentSpec
 from stratum.schemas import ALL_TOOLS
 
 
@@ -68,3 +70,14 @@ def test_assurance_plan_guides_accuracy_objectives_under_class_imbalance():
     assert "ask about error costs" in description
     assert "do not affirm accuracy as suitable" in description
     assert "installed scikit-learn scorer name" in description
+
+
+def test_assurance_plan_schema_matches_experiment_spec():
+    spec = next(
+        tool for tool in ALL_TOOLS if tool["name"] == "stratum_assurance_plan"
+    )["inputSchema"]["properties"]["spec"]
+    server_filled = {"sid", "dataset_fingerprint"}
+    assert set(spec["properties"]) == {f.name for f in fields(ExperimentSpec)} - server_filled
+    assert set(spec["required"]) == {
+        f.name for f in fields(ExperimentSpec) if f.default is MISSING
+    } - server_filled - {"experiment_id", "version"}

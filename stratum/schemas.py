@@ -54,6 +54,56 @@ TOOL_TRAIN["inputSchema"]["properties"].update({
     "timeout": {"type": "integer", "description": "Optional tuning timeout in seconds (1-3600)"},
 })
 
+TOOL_ASSURANCE_PLAN["inputSchema"]["properties"]["spec"].update({
+    "additionalProperties": False,
+    "properties": {
+        "experiment_id": {"type": "string", "description": "Optional stable experiment ID; generated for a new experiment when omitted"},
+        "version": {"type": "integer", "minimum": 1, "description": "Plan version; defaults to 1 for a new experiment"},
+        "objective": {"type": "string", "minLength": 1},
+        "task": {"type": "string", "enum": ["classification", "regression"]},
+        "target_column": {"type": "string", "minLength": 1},
+        "row_unit": {"type": "string", "minLength": 1},
+        "prediction_time": {"type": "string", "minLength": 1},
+        "feature_availability": {
+            "type": "object", "minProperties": 1,
+            "description": "Map feature column names to availability decisions; unknown blocks assessment",
+            "additionalProperties": {"type": "object", "properties": {
+                "state": {"type": "string", "enum": ["confirmed", "rejected", "unknown"]},
+                "rationale": {"type": "string"},
+            }, "required": ["state"]},
+        },
+        "split_policy": {
+            "type": "object", "description": "Expected saved split strategy and optional parameters to verify at assessment",
+            "properties": {
+                "strategy": {"type": "string", "enum": ["random", "stratified", "group", "temporal", "predefined"]},
+                "mode": {"type": "string", "enum": ["random", "stratified", "group", "temporal", "predefined"]},
+                "time_column": {"type": "string"}, "time_col": {"type": "string"},
+                "group_column": {"type": "string"}, "group_col": {"type": "string"},
+                "split_col": {"type": "string"}, "id_column": {"type": "string"},
+                "test_fraction": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+                "test_size": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+                "seed": {"type": "integer"}, "gap_rows": {"type": "integer", "minimum": 0},
+                "train_value": {"type": "string"}, "test_value": {"type": "string"},
+                "stratify": {"type": "boolean"}, "group_feature_excluded": {"type": "boolean"},
+            },
+            "anyOf": [{"required": ["strategy"]}, {"required": ["mode"]}],
+            "additionalProperties": False,
+        },
+        "primary_metric": {"type": "string", "minLength": 1, "description": "Model metric or any installed scikit-learn scorer name, such as f1_macro"},
+        "metric_direction": {"type": "string", "enum": ["maximize", "minimize"]},
+        "schema_version": {"type": "integer", "minimum": 1},
+        "validation_plan": {"type": "object", "properties": {
+            "strategy": {"type": "string", "const": "time_series"},
+            "time_column": {"type": "string", "minLength": 1},
+            "n_splits": {"type": "integer", "minimum": 2},
+            "gap_periods": {"type": "integer", "minimum": 0},
+            "rationale": {"type": "string", "minLength": 1},
+        }, "required": ["strategy", "time_column", "n_splits", "rationale"], "additionalProperties": False},
+    },
+    "required": ["objective", "task", "target_column", "row_unit", "prediction_time",
+                 "feature_availability", "split_policy", "primary_metric", "metric_direction"],
+})
+
 TOOL_RESOLVE_FLAG = {"name": "stratum_resolve_flag", "description": "Record a user's reviewed disposition of a pending audit flag; requires an explanation. Rejected means the finding was judged inapplicable. Approved or modified leakage/ID flags still require excluding the feature before training.", "inputSchema": {"type": "object", "properties": {"sid": {"type": "string"}, "flag_id": {"type": "string"}, "status": {"type": "string", "enum": ["approved", "rejected", "modified"]}, "comment": {"type": "string"}}, "required": ["sid", "flag_id", "status", "comment"]}}
 
 ALL_TOOLS = [TOOL_STATUS, TOOL_NEXT_ACTION, TOOL_DECISIONS, TOOL_JOURNAL, TOOL_PROFILE, TOOL_ASSOCIATION, TOOL_RECOMMEND, TOOL_SCHEMA_CHECK, TOOL_SPLIT, TOOL_DRIFT, TOOL_DRIFT_CURRENT, TOOL_AUDIT, TOOL_ASSURANCE_PLAN, TOOL_ASSURANCE_ASSESS, TOOL_LEAKAGE_DEEP, TOOL_LABEL_QUALITY, TOOL_CONTAMINATION, TOOL_JOIN_CHECK, TOOL_LINEAGE, TOOL_CREATE_DECISION, TOOL_RESOLVE_DECISION, TOOL_RESOLVE_FLAG, TOOL_LOG_EVENT, TOOL_ENGINEER, TOOL_TRAIN, TOOL_VALIDATE, TOOL_FREEZE_CANDIDATE, TOOL_SEGMENTS, TOOL_GROUP_EVALUATION, TOOL_STABILITY, TOOL_PREDICT, TOOL_EXPLAIN, TOOL_COMPARE, TOOL_EXPORT, TOOL_REPORT]

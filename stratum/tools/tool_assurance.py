@@ -20,6 +20,7 @@ from ..data.contracts import build_data_contract, compare_to_contract
 from ..data.splitter import file_sha256
 from ..integrations.pandera_data import PanderaDataContractProvider
 from ..integrations import PROVIDER_CAPABILITIES
+from ..schemas import TOOL_ASSURANCE_PLAN
 from ..session import (
     finalize_assessment, get_experiment_specs, get_session, get_workflow_blockers,
     invalidate_assessments,
@@ -145,6 +146,19 @@ def _save_check_evidence(
     )
 
 
+def _check_split_policy(policy: dict, columns) -> None:
+    allowed = TOOL_ASSURANCE_PLAN["inputSchema"]["properties"]["spec"]["properties"]["split_policy"]["properties"]
+    unknown = sorted(set(policy) - set(allowed))
+    if unknown:
+        raise ValueError(f"Unknown split_policy fields: {unknown}")
+    strategies = allowed["strategy"]["enum"]
+    if policy.get("strategy", policy.get("mode")) not in strategies:
+        raise ValueError(f"split_policy.strategy must be one of {strategies}")
+    for key in ("time_column", "time_col", "group_column", "group_col", "split_col", "id_column"):
+        if key in policy and policy[key] not in columns:
+            raise ValueError(f"split_policy.{key} '{policy[key]}' is absent from the CSV")
+
+
 def run_assurance_plan(file: str, sid: str, spec: dict) -> dict:
     """Persist a user-defined experiment scope and plan without claiming checks ran."""
     resolved_file = Path(file).expanduser().resolve()
@@ -200,7 +214,10 @@ def run_assurance_plan(file: str, sid: str, spec: dict) -> dict:
     try:
         normalized = dict(spec)
         normalized.update({"sid": sid, "dataset_fingerprint": file_sha256(resolved_file)})
+        normalized.setdefault("experiment_id", f"exp_{uuid.uuid4().hex[:12]}")
+        normalized.setdefault("version", 1)
         experiment = ExperimentSpec.from_dict(normalized)
+        _check_split_policy(experiment.split_policy, df.columns)
         save_experiment_spec(experiment)
     except (TypeError, ValueError) as exc:
         return {"error": f"Invalid experiment specification: {exc}"}
@@ -384,7 +401,8 @@ def run_assurance_assess(
         "test_fraction": "test_size",
     }
     for key, expected_value in policy.items():
-        if key in {"strategy", "mode"}:
+        # id_column drives the contamination check; split manifests never record it.
+        if key in {"strategy", "mode", "id_column"}:
             continue
         manifest_key = parameter_aliases.get(key, key)
         actual_value = manifest.get("parameters", {}).get(manifest_key)
