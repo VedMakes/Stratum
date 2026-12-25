@@ -16,6 +16,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
+    inspect = commands.add_parser("inspect", help="Start here: the main risk in a CSV and the next command to run.")
+    inspect.add_argument("file")
+    inspect.add_argument("--target", help="Column to predict.")
+    _add_json_flag(inspect)
+
     profile = commands.add_parser("profile", help="Profile a local CSV and save its data contract.")
     profile.add_argument("file")
     profile.add_argument("--target")
@@ -56,10 +61,18 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument("--model", default="auto")
     train.add_argument("--task", default="auto", choices=["auto", "classification", "regression"])
     train.add_argument("--sid")
-    train.add_argument("--split-id")
+    design = train.add_mutually_exclusive_group()
+    design.add_argument("--split-id")
+    design.add_argument("--time-col", help="Test on the latest rows by this column.")
+    design.add_argument("--group-col", help="Keep rows sharing this value on one side of the split.")
     train.add_argument("--metric")
     train.add_argument("--metric-direction")
     train.add_argument("--exclude-feature", action="append", dest="exclude_features")
+    train.add_argument(
+        "--keep-feature", action="append", dest="keep_features",
+        help="Use a flagged column after checking it is known before the outcome.",
+    )
+    _add_json_flag(train)
     train.add_argument("--audit-mode", choices=["required", "exploratory"], default="required")
     train.add_argument("--n-trials", type=int)
     train.add_argument("--timeout", type=int)
@@ -72,6 +85,18 @@ def _parser() -> argparse.ArgumentParser:
     validate.add_argument("file")
     validate.add_argument("--target")
     validate.add_argument("--sid")
+
+    predict = commands.add_parser("predict", help="Score new rows with a saved model.")
+    predict.add_argument("model_id")
+    predict.add_argument("file")
+    predict.add_argument("--output", help="CSV file for all scored rows.")
+    predict.add_argument("--positive-label")
+    predict.add_argument("--threshold", type=float)
+    predict.add_argument("--top-k", type=int)
+
+    export = commands.add_parser("export", help="Write a script that repeats a run's split and training.")
+    export.add_argument("model_id")
+    export.add_argument("--output", help="New .py file; without it the script is only printed in the JSON.")
 
     drift = commands.add_parser("drift", help="Compare reference/current CSV feature distributions.")
     drift.add_argument("reference")
@@ -109,6 +134,10 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _add_json_flag(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--json", action="store_true", help="Print JSON; the default when output is piped.")
+
+
 def _add_drift_thresholds(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--psi-mild-threshold", type=float, default=.1)
     parser.add_argument("--psi-significant-threshold", type=float, default=.2)
@@ -129,6 +158,10 @@ def _execute(args: argparse.Namespace) -> dict:
         return {
             "error": "Stratum's bundled agent workflow skill is missing from this installation."
         }
+    if args.command == "inspect":
+        from .first_look import run_inspect
+
+        return run_inspect(args.file, target=args.target)
     if args.command == "profile":
         from .data.profiler import run_profile
 
@@ -162,9 +195,26 @@ def _execute(args: argparse.Namespace) -> dict:
         except json.JSONDecodeError as exc:
             return {"error": f"Invalid --search-space JSON: {exc}"}
 
+        from .first_look import keep_features, session_for
+
+        sid, split_id = args.sid or session_for(args.file, args.target), args.split_id
+        if args.keep_features:
+            error = keep_features(sid, args.keep_features)
+            if error:
+                return error
+        if args.time_col or args.group_col:
+            from .data.splitter import run_split
+
+            split = run_split(
+                args.file, args.target, mode="temporal" if args.time_col else "group",
+                time_col=args.time_col, group_col=args.group_col, sid=sid,
+            )
+            if "error" in split:
+                return split
+            sid, split_id = split["sid"], split["split_id"]
         return run_train(
-            args.file, args.target, model=args.model, task=args.task, sid=args.sid,
-            split_id=args.split_id, metric=args.metric, metric_direction=args.metric_direction,
+            args.file, args.target, model=args.model, task=args.task, sid=sid,
+            split_id=split_id, metric=args.metric, metric_direction=args.metric_direction,
             exclude_features=args.exclude_features, audit_mode=args.audit_mode,
             n_trials=args.n_trials, timeout=args.timeout, search_space=search_space,
             search_space_mode=args.search_space_mode, params=params,
@@ -173,6 +223,17 @@ def _execute(args: argparse.Namespace) -> dict:
         from .tools.tool_validate import run_validate
 
         return run_validate(args.model_id, args.file, target=args.target, sid=args.sid)
+    if args.command == "predict":
+        from .tools.tool_predict import run_predict
+
+        return run_predict(
+            args.model_id, args.file, output_path=args.output,
+            positive_label=args.positive_label, threshold=args.threshold, top_k=args.top_k,
+        )
+    if args.command == "export":
+        from .tools.tool_export import run_export
+
+        return run_export(args.model_id, output_path=args.output)
     if args.command == "drift":
         from .data.drift import run_drift
 
@@ -240,6 +301,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             sys.stdout.write(output)
         return 0
+    if args.command in {"inspect", "train"} and not args.json and sys.stdout.isatty():
+        from .first_look import render_error, render_inspect, render_train
+
+        if "error" in result:
+            print(render_error(result))
+        else:
+            print(render_inspect(result) if args.command == "inspect" else render_train(result, args.target))
+        return 1 if "error" in result else 0
     print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
     return 1 if "error" in result else 0
 

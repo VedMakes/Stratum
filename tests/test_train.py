@@ -351,7 +351,7 @@ def test_assurance_validation_plan_is_honored_for_predefined_split(tmp_path, mon
 
 def test_core_policy_defaults():
     import pandas as pd
-    from MLProj.policy import resolve_training_policy
+    from stratum.ml.policy import resolve_training_policy
 
     classification = resolve_training_policy(pd.Series([0, 1, 0]), 100)
     regression = resolve_training_policy(pd.Series(np.linspace(0, 1, 30)), 100)
@@ -360,7 +360,7 @@ def test_core_policy_defaults():
 
 
 def test_large_auto_policy_prefers_available_boosters_then_core_model(monkeypatch):
-    from MLProj import policy
+    from stratum.ml import policy
 
     installed = {"random_forest"}
     monkeypatch.setattr(policy, "_model_is_installed", lambda name: name in installed)

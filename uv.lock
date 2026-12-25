@@ -3,20 +3,20 @@ revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
-    "python_full_version == '3.14.*' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version == '3.14.*' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
-    "python_full_version == '3.14.*' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
     "(python_full_version >= '3.15' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (python_full_version >= '3.15' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
+    "python_full_version == '3.14.*' and sys_platform == 'win32'",
+    "python_full_version == '3.14.*' and sys_platform == 'emscripten'",
+    "python_full_version == '3.14.*' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
     "(python_full_version == '3.14.*' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (python_full_version == '3.14.*' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
     "python_full_version == '3.13.*' and sys_platform == 'win32'",
-    "python_full_version < '3.13' and sys_platform == 'win32'",
     "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
-    "python_full_version < '3.13' and sys_platform == 'emscripten'",
     "python_full_version == '3.13.*' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
-    "python_full_version < '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
     "(python_full_version == '3.13.*' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (python_full_version == '3.13.*' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
+    "python_full_version < '3.13' and sys_platform == 'win32'",
+    "python_full_version < '3.13' and sys_platform == 'emscripten'",
+    "python_full_version < '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
     "(python_full_version < '3.13' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
 ]
 
@@ -1515,16 +1515,16 @@ version = "0.47.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
-    "python_full_version == '3.14.*' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version == '3.14.*' and sys_platform == 'emscripten'",
     "(python_full_version >= '3.15' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (python_full_version >= '3.15' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
+    "python_full_version == '3.14.*' and sys_platform == 'win32'",
+    "python_full_version == '3.14.*' and sys_platform == 'emscripten'",
     "(python_full_version == '3.14.*' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (python_full_version == '3.14.*' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
     "python_full_version == '3.13.*' and sys_platform == 'win32'",
-    "python_full_version < '3.13' and sys_platform == 'win32'",
     "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
-    "python_full_version < '3.13' and sys_platform == 'emscripten'",
     "(python_full_version == '3.13.*' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (python_full_version == '3.13.*' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
+    "python_full_version < '3.13' and sys_platform == 'win32'",
+    "python_full_version < '3.13' and sys_platform == 'emscripten'",
     "(python_full_version < '3.13' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/01/88/a8952b6d5c21e74cbf158515b779666f692846502623e9e3c39d8e8ba25f/llvmlite-0.47.0.tar.gz", hash = "sha256:62031ce968ec74e95092184d4b0e857e444f8fdff0b8f9213707699570c33ccc", size = 193614, upload-time = "2026-03-31T18:29:53.497Z" }
@@ -1785,142 +1785,6 @@ wheels = [
 ]
 
 [[package]]
-name = "mlproj"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "joblib" },
-    { name = "numpy" },
-    { name = "optuna" },
-    { name = "pandas" },
-    { name = "scikit-learn" },
-    { name = "scikit-optimize" },
-    { name = "scipy" },
-]
-
-[package.optional-dependencies]
-assurance = [
-    { name = "mlflow" },
-    { name = "pandera", extra = ["pandas"] },
-]
-boosters = [
-    { name = "catboost" },
-    { name = "lightgbm" },
-    { name = "xgboost" },
-]
-catboost = [
-    { name = "catboost" },
-]
-dev = [
-    { name = "anthropic" },
-    { name = "catboost" },
-    { name = "dtreeviz" },
-    { name = "imbalanced-learn" },
-    { name = "lightgbm" },
-    { name = "matplotlib" },
-    { name = "mcp" },
-    { name = "openai" },
-    { name = "pytest" },
-    { name = "pytest-mock" },
-    { name = "seaborn" },
-    { name = "shap" },
-    { name = "statsmodels" },
-    { name = "xgboost" },
-    { name = "yellowbrick" },
-]
-lightgbm = [
-    { name = "lightgbm" },
-]
-llm = [
-    { name = "anthropic" },
-    { name = "openai" },
-]
-llm-anthropic = [
-    { name = "anthropic" },
-]
-llm-openai = [
-    { name = "openai" },
-]
-otlp-grpc = [
-    { name = "opentelemetry-exporter-otlp-proto-grpc" },
-]
-otlp-http = [
-    { name = "opentelemetry-exporter-otlp-proto-http" },
-]
-smote = [
-    { name = "imbalanced-learn" },
-]
-stratum = [
-    { name = "mcp" },
-]
-test = [
-    { name = "pytest" },
-    { name = "pytest-mock" },
-]
-visualization = [
-    { name = "dtreeviz" },
-    { name = "matplotlib" },
-    { name = "seaborn" },
-    { name = "shap" },
-    { name = "statsmodels" },
-    { name = "yellowbrick" },
-]
-xgboost = [
-    { name = "xgboost" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "anthropic", marker = "extra == 'dev'", specifier = ">=0.25.0" },
-    { name = "anthropic", marker = "extra == 'llm'", specifier = ">=0.25.0" },
-    { name = "anthropic", marker = "extra == 'llm-anthropic'", specifier = ">=0.25.0" },
-    { name = "catboost", marker = "extra == 'boosters'", specifier = ">=1.2.10" },
-    { name = "catboost", marker = "extra == 'catboost'", specifier = ">=1.2.10" },
-    { name = "catboost", marker = "extra == 'dev'", specifier = ">=1.2.10" },
-    { name = "dtreeviz", marker = "extra == 'dev'", specifier = ">=2.3.2" },
-    { name = "dtreeviz", marker = "extra == 'visualization'", specifier = ">=2.3.2" },
-    { name = "imbalanced-learn", marker = "extra == 'dev'", specifier = ">=0.14.1" },
-    { name = "imbalanced-learn", marker = "extra == 'smote'", specifier = ">=0.14.1" },
-    { name = "joblib", specifier = ">=1.4.0" },
-    { name = "lightgbm", marker = "extra == 'boosters'", specifier = ">=4.6.0" },
-    { name = "lightgbm", marker = "extra == 'dev'", specifier = ">=4.6.0" },
-    { name = "lightgbm", marker = "extra == 'lightgbm'", specifier = ">=4.6.0" },
-    { name = "matplotlib", marker = "extra == 'dev'", specifier = ">=3.10.9" },
-    { name = "matplotlib", marker = "extra == 'visualization'", specifier = ">=3.10.9" },
-    { name = "mcp", marker = "extra == 'dev'", specifier = ">=1.27,<2" },
-    { name = "mcp", marker = "extra == 'stratum'", specifier = ">=1.27,<2" },
-    { name = "mlflow", marker = "extra == 'assurance'", specifier = ">=3.18,<4" },
-    { name = "numpy", specifier = ">=2.4.6" },
-    { name = "openai", marker = "extra == 'dev'", specifier = ">=1.0.0" },
-    { name = "openai", marker = "extra == 'llm'", specifier = ">=1.0.0" },
-    { name = "openai", marker = "extra == 'llm-openai'", specifier = ">=1.0.0" },
-    { name = "opentelemetry-exporter-otlp-proto-grpc", marker = "extra == 'otlp-grpc'", specifier = ">=1.27,<2" },
-    { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otlp-http'", specifier = ">=1.27,<2" },
-    { name = "optuna", specifier = ">=4.9.0" },
-    { name = "pandas", specifier = ">=3.0.3" },
-    { name = "pandera", extras = ["pandas"], marker = "extra == 'assurance'", specifier = ">=0.36,<0.37" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
-    { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0" },
-    { name = "pytest-mock", marker = "extra == 'dev'", specifier = ">=3.14" },
-    { name = "pytest-mock", marker = "extra == 'test'", specifier = ">=3.14" },
-    { name = "scikit-learn", specifier = ">=1.8.0" },
-    { name = "scikit-optimize", specifier = ">=0.10.2" },
-    { name = "scipy", specifier = ">=1.14.0" },
-    { name = "seaborn", marker = "extra == 'dev'", specifier = ">=0.13.2" },
-    { name = "seaborn", marker = "extra == 'visualization'", specifier = ">=0.13.2" },
-    { name = "shap", marker = "extra == 'dev'", specifier = ">=0.52.0" },
-    { name = "shap", marker = "extra == 'visualization'", specifier = ">=0.52.0" },
-    { name = "statsmodels", marker = "extra == 'dev'", specifier = ">=0.14.6" },
-    { name = "statsmodels", marker = "extra == 'visualization'", specifier = ">=0.14.6" },
-    { name = "xgboost", marker = "extra == 'boosters'", specifier = ">=3.2.0" },
-    { name = "xgboost", marker = "extra == 'dev'", specifier = ">=3.2.0" },
-    { name = "xgboost", marker = "extra == 'xgboost'", specifier = ">=3.2.0" },
-    { name = "yellowbrick", marker = "extra == 'dev'", specifier = ">=1.5" },
-    { name = "yellowbrick", marker = "extra == 'visualization'", specifier = ">=1.5" },
-]
-provides-extras = ["test", "stratum", "smote", "catboost", "lightgbm", "xgboost", "boosters", "visualization", "llm-openai", "llm-anthropic", "llm", "dev", "assurance", "otlp-http", "otlp-grpc"]
-
-[[package]]
 name = "multidict"
 version = "7.2.1"
 source = { registry = "https://pypi.org/simple" }
@@ -2099,16 +1963,16 @@ version = "0.65.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
-    "python_full_version == '3.14.*' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version == '3.14.*' and sys_platform == 'emscripten'",
     "(python_full_version >= '3.15' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (python_full_version >= '3.15' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
+    "python_full_version == '3.14.*' and sys_platform == 'win32'",
+    "python_full_version == '3.14.*' and sys_platform == 'emscripten'",
     "(python_full_version == '3.14.*' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (python_full_version == '3.14.*' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
     "python_full_version == '3.13.*' and sys_platform == 'win32'",
-    "python_full_version < '3.13' and sys_platform == 'win32'",
     "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
-    "python_full_version < '3.13' and sys_platform == 'emscripten'",
     "(python_full_version == '3.13.*' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (python_full_version == '3.13.*' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
+    "python_full_version < '3.13' and sys_platform == 'win32'",
+    "python_full_version < '3.13' and sys_platform == 'emscripten'",
     "(python_full_version < '3.13' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
 ]
 dependencies = [
@@ -3523,6 +3387,144 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/0f/36/4d44f7035ab3c0b2b6a4c4ebb98dedf36246ccbc1b3e2f51ebcd7ac83abb/statsmodels-0.14.6-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:a518d3f9889ef920116f9fa56d0338069e110f823926356946dae83bc9e33e19", size = 10363350, upload-time = "2025-12-05T23:13:53.08Z" },
     { url = "https://files.pythonhosted.org/packages/26/33/f1652d0c59fa51de18492ee2345b65372550501ad061daa38f950be390b6/statsmodels-0.14.6-cp314-cp314-win_amd64.whl", hash = "sha256:151b73e29f01fe619dbce7f66d61a356e9d1fe5e906529b78807df9189c37721", size = 9588010, upload-time = "2025-12-05T23:14:07.28Z" },
 ]
+
+[[package]]
+name = "stratum-ml"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "joblib" },
+    { name = "numpy" },
+    { name = "optuna" },
+    { name = "pandas" },
+    { name = "scikit-learn" },
+    { name = "scikit-optimize" },
+    { name = "scipy" },
+]
+
+[package.optional-dependencies]
+assurance = [
+    { name = "mlflow" },
+    { name = "pandera", extra = ["pandas"] },
+]
+boosters = [
+    { name = "catboost" },
+    { name = "lightgbm" },
+    { name = "xgboost" },
+]
+catboost = [
+    { name = "catboost" },
+]
+dev = [
+    { name = "anthropic" },
+    { name = "catboost" },
+    { name = "dtreeviz" },
+    { name = "imbalanced-learn" },
+    { name = "lightgbm" },
+    { name = "matplotlib" },
+    { name = "mcp" },
+    { name = "openai" },
+    { name = "pytest" },
+    { name = "pytest-mock" },
+    { name = "seaborn" },
+    { name = "shap" },
+    { name = "statsmodels" },
+    { name = "xgboost" },
+    { name = "yellowbrick" },
+]
+lightgbm = [
+    { name = "lightgbm" },
+]
+llm = [
+    { name = "anthropic" },
+    { name = "openai" },
+]
+llm-anthropic = [
+    { name = "anthropic" },
+]
+llm-openai = [
+    { name = "openai" },
+]
+otlp-grpc = [
+    { name = "opentelemetry-exporter-otlp-proto-grpc" },
+]
+otlp-http = [
+    { name = "opentelemetry-exporter-otlp-proto-http" },
+]
+smote = [
+    { name = "imbalanced-learn" },
+]
+stratum = [
+    { name = "mcp" },
+]
+test = [
+    { name = "pytest" },
+    { name = "pytest-mock" },
+    { name = "setuptools" },
+]
+visualization = [
+    { name = "dtreeviz" },
+    { name = "matplotlib" },
+    { name = "seaborn" },
+    { name = "shap" },
+    { name = "statsmodels" },
+    { name = "yellowbrick" },
+]
+xgboost = [
+    { name = "xgboost" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "anthropic", marker = "extra == 'dev'", specifier = ">=0.25.0" },
+    { name = "anthropic", marker = "extra == 'llm'", specifier = ">=0.25.0" },
+    { name = "anthropic", marker = "extra == 'llm-anthropic'", specifier = ">=0.25.0" },
+    { name = "catboost", marker = "extra == 'boosters'", specifier = ">=1.2.10" },
+    { name = "catboost", marker = "extra == 'catboost'", specifier = ">=1.2.10" },
+    { name = "catboost", marker = "extra == 'dev'", specifier = ">=1.2.10" },
+    { name = "dtreeviz", marker = "extra == 'dev'", specifier = ">=2.3.2" },
+    { name = "dtreeviz", marker = "extra == 'visualization'", specifier = ">=2.3.2" },
+    { name = "imbalanced-learn", marker = "extra == 'dev'", specifier = ">=0.14.1" },
+    { name = "imbalanced-learn", marker = "extra == 'smote'", specifier = ">=0.14.1" },
+    { name = "joblib", specifier = ">=1.4.0" },
+    { name = "lightgbm", marker = "extra == 'boosters'", specifier = ">=4.6.0" },
+    { name = "lightgbm", marker = "extra == 'dev'", specifier = ">=4.6.0" },
+    { name = "lightgbm", marker = "extra == 'lightgbm'", specifier = ">=4.6.0" },
+    { name = "matplotlib", marker = "extra == 'dev'", specifier = ">=3.10.9" },
+    { name = "matplotlib", marker = "extra == 'visualization'", specifier = ">=3.10.9" },
+    { name = "mcp", marker = "extra == 'dev'", specifier = ">=1.27,<2" },
+    { name = "mcp", marker = "extra == 'stratum'", specifier = ">=1.27,<2" },
+    { name = "mlflow", marker = "extra == 'assurance'", specifier = ">=3.18,<4" },
+    { name = "numpy", specifier = ">=2.4.6" },
+    { name = "openai", marker = "extra == 'dev'", specifier = ">=1.0.0" },
+    { name = "openai", marker = "extra == 'llm'", specifier = ">=1.0.0" },
+    { name = "openai", marker = "extra == 'llm-openai'", specifier = ">=1.0.0" },
+    { name = "opentelemetry-exporter-otlp-proto-grpc", marker = "extra == 'otlp-grpc'", specifier = ">=1.27,<2" },
+    { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otlp-http'", specifier = ">=1.27,<2" },
+    { name = "optuna", specifier = ">=4.9.0" },
+    { name = "pandas", specifier = ">=3.0.3" },
+    { name = "pandera", extras = ["pandas"], marker = "extra == 'assurance'", specifier = ">=0.36,<0.37" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
+    { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0" },
+    { name = "pytest-mock", marker = "extra == 'dev'", specifier = ">=3.14" },
+    { name = "pytest-mock", marker = "extra == 'test'", specifier = ">=3.14" },
+    { name = "scikit-learn", specifier = ">=1.8.0" },
+    { name = "scikit-optimize", specifier = ">=0.10.2" },
+    { name = "scipy", specifier = ">=1.14.0" },
+    { name = "seaborn", marker = "extra == 'dev'", specifier = ">=0.13.2" },
+    { name = "seaborn", marker = "extra == 'visualization'", specifier = ">=0.13.2" },
+    { name = "setuptools", marker = "extra == 'test'", specifier = ">=77" },
+    { name = "shap", marker = "extra == 'dev'", specifier = ">=0.52.0" },
+    { name = "shap", marker = "extra == 'visualization'", specifier = ">=0.52.0" },
+    { name = "statsmodels", marker = "extra == 'dev'", specifier = ">=0.14.6" },
+    { name = "statsmodels", marker = "extra == 'visualization'", specifier = ">=0.14.6" },
+    { name = "xgboost", marker = "extra == 'boosters'", specifier = ">=3.2.0" },
+    { name = "xgboost", marker = "extra == 'dev'", specifier = ">=3.2.0" },
+    { name = "xgboost", marker = "extra == 'xgboost'", specifier = ">=3.2.0" },
+    { name = "yellowbrick", marker = "extra == 'dev'", specifier = ">=1.5" },
+    { name = "yellowbrick", marker = "extra == 'visualization'", specifier = ">=1.5" },
+]
+provides-extras = ["test", "stratum", "smote", "catboost", "lightgbm", "xgboost", "boosters", "visualization", "llm-openai", "llm-anthropic", "llm", "dev", "assurance", "otlp-http", "otlp-grpc"]
 
 [[package]]
 name = "threadpoolctl"

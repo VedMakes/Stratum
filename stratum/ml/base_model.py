@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from inspect import Parameter, signature
 from typing import Any, Callable, Optional
 import copy
+import os
 import warnings
 
 import numpy as np
@@ -287,7 +288,7 @@ class BaseModel(ABC):
         self._mode = mode
         self.opt_crossval = crossval
         self.cv = 5
-        self.n_jobs = -1
+        self.n_jobs = max(1, (os.cpu_count() or 2) // 2)  # Leave the computer usable while training.
         self.verbose = verbose
         self._standardize = needs_scaling
         self._use_smote = use_smote

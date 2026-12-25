@@ -33,7 +33,7 @@ jobs:
 
       - name: Smoke-test imports and tool registration
         run: >-
-          python -c "import MLProj, stratum; import stratum.data.contracts,
+          python -c "import MLProj, stratum.ml; import stratum.data.contracts,
           stratum.data.drift, stratum.data.profiler, stratum.data.splitter;
           from stratum.mcp_server import ALL_TOOLS, HANDLERS, create_server;
           create_server(); assert {tool['name'] for tool in ALL_TOOLS} == set(HANDLERS)"

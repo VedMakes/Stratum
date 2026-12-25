@@ -83,7 +83,7 @@ def test_agent_workflow_and_direct_guardrail_bypasses(tmp_path, monkeypatch):
     monkeypatch.setattr(
         tool_train, "core_train",
         lambda: lambda *args, **kwargs: (_ for _ in ()).throw(
-            AssertionError("guarded training must not reach MLProj")
+            AssertionError("guarded training must not reach the model library")
         ),
     )
 

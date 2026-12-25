@@ -35,7 +35,7 @@ METRIC_DEFINITIONS = {
 
 def environment_snapshot(model_name: str | None = None) -> dict:
     distributions = {
-        "mlproj": "mlproj",
+        "stratum_ml": "stratum-ml",
         "numpy": "numpy",
         "pandas": "pandas",
         "scipy": "scipy",
@@ -52,7 +52,7 @@ def environment_snapshot(model_name: str | None = None) -> dict:
 
     selected_estimator = None
     if model_name:
-        from MLProj.registry import get_model_spec
+        from .ml.registry import get_model_spec
 
         try:
             spec = get_model_spec(model_name)

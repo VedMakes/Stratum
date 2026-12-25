@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from MLProj.api import train
+from stratum.ml.api import train
 from stratum.session import get_artifacts, get_run, get_session_runs
 from stratum.tools import tool_train
 

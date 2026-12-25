@@ -5,7 +5,7 @@ pytest.importorskip("lightgbm")
 
 from optuna.trial import FixedTrial
 
-from MLProj.statistical.lightgbm_model import LightGBMModel
+from stratum.ml.statistical.lightgbm_model import LightGBMModel
 
 
 def _fixed_trial(boosting_type, **overrides):

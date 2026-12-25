@@ -37,7 +37,7 @@ class ModelSpec:
             if self.optional_extra and exc.name:
                 raise ImportError(
                     f"Model '{self.name}' requires optional dependencies; "
-                    f"install with `pip install 'mlproj[{self.optional_extra}]'`."
+                    f"install with `pip install 'stratum-ml[{self.optional_extra}]'`."
                 ) from exc
             raise
         return getattr(module, self.class_name)

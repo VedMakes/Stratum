@@ -1,8 +1,10 @@
 [project]
-name = "mlproj"
+name = "stratum-ml"
 version = "0.1.0"
-description = "Tabular ML wrappers plus local-first MCP tools for agentic workflows"
+description = "Catch the mistakes that make a model look better than it is, and see why"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "joblib>=1.4.0",
@@ -22,6 +24,7 @@ stratum = "stratum.cli:main"
 test = [
     "pytest>=8.0",
     "pytest-mock>=3.14",
+    "setuptools>=77",
 ]
 stratum = ["mcp>=1.27,<2"]
 smote = ["imbalanced-learn>=0.14.1"]
@@ -81,24 +84,22 @@ Repository = "https://github.com/VedMakes/Stratum"
 Issues = "https://github.com/VedMakes/Stratum/issues"
 
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
+py-modules = ["MLProj"]
 packages = [
-    "MLProj",
-    "MLProj.statistical",
     "stratum",
     "stratum.data",
     "stratum.integrations",
+    "stratum.ml",
+    "stratum.ml.statistical",
     "stratum.tools",
 ]
-
-[tool.setuptools.package-dir]
-MLProj = "."
 
 [tool.setuptools.data-files]
 "share/stratum/skills/stratum-ml-workflow" = ["skills/stratum-ml-workflow/SKILL.md"]
 
 [tool.pytest.ini_options]
-pythonpath = [".", ".."]
+pythonpath = ["."]

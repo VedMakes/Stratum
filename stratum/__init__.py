@@ -1,3 +1,3 @@
-"""Local-first MCP adapter for the MLProj tabular ML library."""
+"""Local-first MCP server and CLI for honest tabular models."""
 
 __version__ = "0.1.0"

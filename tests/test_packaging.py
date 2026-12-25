@@ -15,8 +15,8 @@ def test_pyproject_exposes_mcp_script_and_packages():
     assert config["project"]["scripts"]["stratum-mcp"] == "stratum.mcp_server:main"
     assert config["project"]["scripts"]["stratum"] == "stratum.cli:main"
     packages = set(config["tool"]["setuptools"]["packages"])
-    assert {"MLProj", "MLProj.statistical", "stratum", "stratum.data", "stratum.tools"} <= packages
-    assert config["tool"]["setuptools"]["package-dir"]["MLProj"] == "."
+    assert {"stratum", "stratum.data", "stratum.ml", "stratum.ml.statistical", "stratum.tools"} <= packages
+    assert config["tool"]["setuptools"]["py-modules"] == ["MLProj"]
     assert config["tool"]["setuptools"]["data-files"] == {
         "share/stratum/skills/stratum-ml-workflow": [
             "skills/stratum-ml-workflow/SKILL.md"
@@ -115,9 +115,21 @@ class BlockOptional(importlib.abc.MetaPathFinder):
         if fullname.split(".")[0] in blocked:
             raise ModuleNotFoundError(fullname)
 sys.meta_path.insert(0, BlockOptional())
-import MLProj
-from MLProj.registry import create_model
+import stratum.ml
+from stratum.ml.registry import create_model
 create_model("random_forest", "classification")
+'''
+    completed = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_old_import_name_still_loads_saved_models_and_scripts():
+    code = r'''import pickle
+model = pickle.loads(b"cMLProj.base_model\nDummyEncoder\n.")
+from MLProj import train
+from MLProj.statistical.logreg import LogRegModel
+import stratum.ml
+assert model is stratum.ml.DummyEncoder and train is stratum.ml.train
 '''
     completed = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert completed.returncode == 0, completed.stderr
@@ -125,4 +137,4 @@ create_model("random_forest", "classification")
 
 def test_pytest_can_import_root_package_from_repo():
     config = _project()
-    assert config["tool"]["pytest"]["ini_options"]["pythonpath"] == [".", ".."]
+    assert config["tool"]["pytest"]["ini_options"]["pythonpath"] == ["."]
