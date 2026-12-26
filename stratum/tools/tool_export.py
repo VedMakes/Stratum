@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..session import get_run, get_workflow_blockers, save_artifact
+from ..session import save_artifact
 from .tool_operating_point import latest_operating_point
+from ..common import tool
+from .eval_common import find_run, stop_if_blocked
 
 
 def _split_lines(run: dict) -> list[str]:
@@ -120,20 +122,10 @@ if __name__ == "__main__":
 '''
 
 
+@tool
 def run_export(model_id: str, output_path: str | None = None, sid: str | None = None) -> dict:
-    run = get_run(model_id)
-    if not run:
-        return {"error": f"Model '{model_id}' not found. Train a model first."}
-    if sid and sid != run["sid"]:
-        return {"error": f"Model '{model_id}' does not belong to session '{sid}'."}
-    blockers = get_workflow_blockers(run["sid"])
-    if blockers:
-        return {
-            "error": "Export is blocked by unresolved domain decisions.",
-            "sid": run["sid"],
-            "recommended_action": "ask_user",
-            "blocked_decisions": blockers,
-        }
+    run = find_run(model_id, sid)
+    stop_if_blocked(run["sid"], "Export")
     try:
         code = _script(run)
     except Exception as exc:

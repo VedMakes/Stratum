@@ -63,7 +63,7 @@ def test_explainer_sanitizes_question_and_minimizes_domain_context(monkeypatch):
     import asyncio
     from stratum.tools import tool_explain
 
-    monkeypatch.setattr(tool_explain, "get_run", lambda model_id: {
+    monkeypatch.setattr(tool_explain, "find_run", lambda model_id, sid=None: {
         "sid": "sid1", "model_name": "random_forest", "task": "classification",
         "metrics": {"accuracy": .8}, "best_params": {}, "top_features": [],
         "optuna_top5": [], "decision_tree_summary": "email=one@example.com",

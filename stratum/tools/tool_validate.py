@@ -6,7 +6,7 @@ import uuid
 import numpy as np
 
 from ..assurance import EvaluationUse
-from ..common import json_safe
+from ..common import json_safe, tool
 from ..data.splitter import file_sha256, rowset_fingerprint
 from ..session import (
     finalize_evaluation_use, get_candidate_freeze, save_artifact, save_evaluation_use,
@@ -28,15 +28,14 @@ from .eval_common import (
 from .tool_operating_point import latest_operating_point
 
 
+@tool
 def run_validate(
     model_id: str, file: str, target: str | None = None, sid: str | None = None,
     purpose: str = "validation",
 ) -> dict:
     if purpose not in {"validation", "final"}:
         return {"error": "purpose must be validation or final."}
-    run, estimator, error = load_run_model(model_id, sid)
-    if error:
-        return error
+    run, estimator = load_run_model(model_id, sid)
     frozen = None
     candidate_fingerprint = None
     if purpose == "final":
@@ -49,9 +48,7 @@ def run_validate(
         )
         if candidate_fingerprint != frozen["candidate_fingerprint"]:
             return {"error": "Frozen candidate no longer matches the saved run or artifact."}
-    df, X, y, error = load_labeled_frame(file, run, target)
-    if error:
-        return error
+    df, X, y = load_labeled_frame(file, run, target)
     resolved_target = target or run["target_col"]
     if purpose == "final" and resolved_target != frozen["target_column"]:
         return {"error": "Final evaluation target must match the frozen candidate target."}

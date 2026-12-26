@@ -3,7 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..data.drift import run_drift, run_drift_profile
-from ..session import get_artifacts, get_run
+from ..session import get_artifacts
+from ..common import tool
+from .eval_common import find_run
 
 
 def _reference_path(run: dict) -> str | None:
@@ -16,6 +18,7 @@ def _reference_path(run: dict) -> str | None:
     return None
 
 
+@tool
 def run_drift_current(
     model_id: str,
     file: str,
@@ -26,11 +29,7 @@ def run_drift_current(
     psi_high_threshold: float = .5,
     p_value_threshold: float = .05,
 ) -> dict:
-    run = get_run(model_id)
-    if not run:
-        return {"error": f"Model '{model_id}' not found. Train a model first."}
-    if sid and sid != run["sid"]:
-        return {"error": f"Model '{model_id}' does not belong to session '{sid}'."}
+    run = find_run(model_id, sid)
     profile = ((run.get("provenance") or {}).get("dataset") or {}).get("drift_reference")
     if profile and profile.get("features"):
         result = run_drift_profile(

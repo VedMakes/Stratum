@@ -100,7 +100,7 @@ def test_provider_sdk_wire_body_excludes_sensitive_dataset_values(
             )
             assert result["features"] == []
         else:
-            monkeypatch.setattr(tool_explain, "get_run", lambda model_id: {
+            monkeypatch.setattr(tool_explain, "find_run", lambda model_id, sid=None: {
                 "sid": "sid-test", "model_name": "random_forest", "task": "classification",
                 "metrics": {"accuracy": 0.8}, "best_params": {},
                 "top_features": [{"name": "email", "importance": 0.5}],

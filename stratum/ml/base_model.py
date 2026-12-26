@@ -17,7 +17,6 @@ from sklearn.metrics import (
     brier_score_loss,
     f1_score,
     get_scorer,
-    make_scorer,
     mean_absolute_error,
     mean_squared_error,
     precision_score,
@@ -38,9 +37,45 @@ class ScoreSpec:
     name: str
     metric: Callable
     direction: str
-    cv_scorer: Any
     response: Optional[str] = None
     estimator_scorer: Any = None
+
+    @property
+    def cv_scorer(self):
+        """Scores a fold with the same metric that scores the holdout."""
+        return self.estimator_scorer or EstimatorScorer(self.metric, self.direction, self.response, self.name)
+
+
+def _rmse(y_true, y_pred):
+    return float(np.sqrt(mean_squared_error(y_true, y_pred)))
+
+
+def _weighted_f1(y_true, y_pred):
+    return f1_score(y_true, y_pred, average="weighted")
+
+
+def _weighted_roc_auc(y_true, y_score):
+    if getattr(y_score, "ndim", 1) == 2:
+        if y_score.shape[1] != 2:
+            return roc_auc_score(y_true, y_score, multi_class="ovr", average="weighted")
+        y_score = y_score[:, 1]
+    return roc_auc_score(y_true, y_score)
+
+
+SCORES = {
+    "Regressor": {
+        "mse": (mean_squared_error, "minimize"),
+        "mae": (mean_absolute_error, "minimize"),
+        "rmse": (_rmse, "minimize"),
+        "r2": (r2_score, "maximize"),
+    },
+    "Classifier": {
+        "accuracy": (accuracy_score, "maximize"),
+        "balanced_accuracy": (balanced_accuracy_score, "maximize"),
+        "f1": (_weighted_f1, "maximize"),
+        "roc_auc": (_weighted_roc_auc, "maximize", "score"),
+    },
+}
 
 
 def as_array(values):
@@ -633,55 +668,11 @@ class BaseModel(ABC):
             name = getattr(loss, "__name__", "custom_score")
             if normalized_response == "score" and self._mode != "Classifier":
                 raise ValueError("response='score' is only valid for classifier probability/decision metrics.")
-            cv_scorer = (
-                EstimatorScorer(loss, normalized_direction, normalized_response, name)
-                if normalized_response == "score"
-                else make_scorer(loss, greater_is_better=normalized_direction == "maximize")
-            )
-            return ScoreSpec(
-                name=name,
-                metric=loss,
-                direction=normalized_direction,
-                cv_scorer=cv_scorer,
-                response=normalized_response,
-            )
-
-        loss_map = {
-            "Regressor": {
-                "mse": ScoreSpec("mse", mean_squared_error, "minimize", "neg_mean_squared_error"),
-                "mae": ScoreSpec("mae", mean_absolute_error, "minimize", "neg_mean_absolute_error"),
-                "rmse": ScoreSpec(
-                    "rmse",
-                    lambda y_true, y_pred: float(np.sqrt(mean_squared_error(y_true, y_pred))),
-                    "minimize",
-                    "neg_root_mean_squared_error",
-                ),
-                "r2": ScoreSpec("r2", r2_score, "maximize", "r2"),
-            },
-            "Classifier": {
-                "accuracy": ScoreSpec("accuracy", accuracy_score, "maximize", "accuracy"),
-                "balanced_accuracy": ScoreSpec(
-                    "balanced_accuracy", balanced_accuracy_score, "maximize", "balanced_accuracy"
-                ),
-                "f1": ScoreSpec(
-                    "f1",
-                    lambda y_true, y_pred: f1_score(y_true, y_pred, average="weighted"),
-                    "maximize",
-                    make_scorer(f1_score, average="weighted"),
-                ),
-                "roc_auc": ScoreSpec(
-                    "roc_auc",
-                    self._roc_auc_metric,
-                    "maximize",
-                    "roc_auc",
-                    response="score",
-                ),
-            },
-        }
+            return ScoreSpec(name, loss, normalized_direction, normalized_response)
 
         key = str(loss).strip().lower()
-        if key in loss_map[self._mode]:
-            spec = copy.copy(loss_map[self._mode][key])
+        if key in SCORES[self._mode]:
+            spec = ScoreSpec(key, *SCORES[self._mode][key])
         else:
             try:
                 sklearn_scorer = get_scorer(key)
@@ -698,7 +689,6 @@ class BaseModel(ABC):
                 name=key,
                 metric=sklearn_scorer._score_func,
                 direction=direction_from_scorer,
-                cv_scorer=sklearn_scorer,
                 estimator_scorer=sklearn_scorer,
             )
         if direction is not None and normalize_direction(direction) != spec.direction:
@@ -706,14 +696,6 @@ class BaseModel(ABC):
         if response is not None:
             spec.response = self._normalize_score_response(response)
         return spec
-
-    def _roc_auc_metric(self, y_true, y_score):
-        if getattr(y_score, "ndim", 1) == 2:
-            if y_score.shape[1] == 2:
-                y_score = y_score[:, 1]
-            else:
-                return roc_auc_score(y_true, y_score, multi_class="ovr", average="weighted")
-        return roc_auc_score(y_true, y_score)
 
     def _ensure_score_spec(self):
         if self._score_spec is None:

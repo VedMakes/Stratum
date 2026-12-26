@@ -3,7 +3,7 @@ from __future__ import annotations
 import pandas as pd
 
 from ..columns import parse_times
-from ..common import json_safe, load_csv
+from ..common import json_safe, load_csv, tool
 
 
 def _hash_rows(df: pd.DataFrame, columns: list[str]) -> set[int]:
@@ -12,6 +12,7 @@ def _hash_rows(df: pd.DataFrame, columns: list[str]) -> set[int]:
     return set(pd.util.hash_pandas_object(df[columns].astype(str), index=False).astype("uint64").tolist())
 
 
+@tool
 def run_contamination(
     train_file: str,
     test_file: str,
@@ -19,12 +20,8 @@ def run_contamination(
     id_col: str | None = None,
     time_col: str | None = None,
 ) -> dict:
-    train, error = load_csv(train_file)
-    if error:
-        return error
-    test, error = load_csv(test_file)
-    if error:
-        return error
+    train = load_csv(train_file)
+    test = load_csv(test_file)
 
     common = [col for col in train.columns if col in test.columns]
     feature_cols = [col for col in common if col != target]

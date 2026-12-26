@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .common import json_safe, stratum_home
+from .common import Stop, json_safe, stratum_home
 from .assurance import (
     AssuranceAssessment, AssuranceInvalidation, CandidateFreeze, EvaluationUse,
     EvidenceRef, ExperimentSpec, Finding, ProviderExecution, ProviderHealth,
@@ -298,6 +298,14 @@ def invalidate_assessments(
         )
 
 
+def retire_old_policy(sid: str, policy_version: str) -> list[dict]:
+    """Supersede assessments made under an earlier assurance policy."""
+    return invalidate_assessments(
+        sid, trigger="assurance_policy_updated",
+        reason=f"Assurance policy version changed to {policy_version}.", policy_version=policy_version,
+    )
+
+
 def save_experiment_spec(spec: ExperimentSpec, db_path: str | Path | None = None) -> None:
     payload = _record_payload(spec, ExperimentSpec)
     with _connect(db_path) as conn:
@@ -322,6 +330,21 @@ def save_experiment_spec(spec: ExperimentSpec, db_path: str | Path | None = None
                 experiment_id=spec.experiment_id,
                 older_than_spec_version=spec.version,
             )
+
+
+def current_spec(sid: str, experiment_id: str | None = None) -> dict:
+    """The latest version of an experiment; the ID may be left out when the session has only one."""
+    specs = get_experiment_specs(sid)
+    if not specs:
+        raise Stop("No assurance plan exists for this session.")
+    known = {item["experiment_id"] for item in specs}
+    if experiment_id is None:
+        if len(known) != 1:
+            raise Stop("Pass experiment_id because this session has multiple assurance experiments.")
+        experiment_id = next(iter(known))
+    if experiment_id not in known:
+        raise Stop(f"Experiment '{experiment_id}' was not found in this session.")
+    return max((item for item in specs if item["experiment_id"] == experiment_id), key=lambda item: item["version"])
 
 
 def get_experiment_specs(sid: str, db_path: str | Path | None = None) -> list[dict]:
@@ -636,16 +659,24 @@ def latest_session_id(db_path: str | Path | None = None) -> str | None:
     return newest[0]["sid"] if newest else None
 
 
+def require_session(sid: str) -> dict:
+    session = get_session(sid)
+    if session is None:
+        raise Stop(f"Session '{sid}' not found.")
+    return session
+
+
 def ensure_session(
     sid: str | None, dataset_path: str = "", target_col: str = "", goal: str = ""
-) -> tuple[str | None, dict | None]:
+) -> str:
     if sid:
         session = get_session(sid)
         if session is None:
-            return None, {"error": f"Session '{sid}' not found. Omit sid to create a new session."}
+            raise Stop(f"Session '{sid}' not found. Omit sid to create a new session.")
         if target_col and session.get("target_col") and target_col != session["target_col"]:
-            return None, {"error": "Session target does not match the requested target.",
-                          "error_code": "session_binding_mismatch"}
+            raise Stop(
+                "Session target does not match the requested target.", error_code="session_binding_mismatch"
+            )
         if dataset_path:
             requested = str(Path(dataset_path).expanduser().resolve())
             original = session.get("dataset_path")
@@ -666,15 +697,15 @@ def ensure_session(
                 except OSError:
                     verified = False
                 if not verified:
-                    return None, {
-                        "error": "Dataset does not match this session or a verified engineered artifact. Create a new session for unrelated data.",
-                        "error_code": "session_binding_mismatch",
-                    }
+                    raise Stop(
+                        "Dataset does not match this session or a verified engineered artifact. Create a new session for unrelated data.",
+                        error_code="session_binding_mismatch",
+                    )
         if target_col and not session.get("target_col"):
             with _connect() as conn:
                 conn.execute("UPDATE sessions SET target_col=? WHERE sid=?", (target_col, sid))
-        return sid, None
-    return create_session(dataset_path, target_col, goal), None
+        return sid
+    return create_session(dataset_path, target_col, goal)
 
 
 def save_flag(sid: str, flag: dict, db_path: str | Path | None = None) -> str:

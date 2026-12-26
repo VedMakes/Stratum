@@ -6,7 +6,7 @@ import warnings
 
 import pandas as pd
 
-from .common import load_csv
+from .common import Stop, load_csv
 
 ID_WORDS = {"id", "key", "index", "idx", "no"}
 
@@ -115,19 +115,25 @@ def target_problem(name: str, values: pd.Series) -> str | None:
     return None
 
 
-def load_labeled(file: str, target: str) -> tuple[pd.DataFrame | None, list[str], dict | None]:
-    """Load a CSV for learning or scoring against `target`: (rows with a target, warnings, error)."""
-    df, error = load_csv(file, target)
-    if error:
-        return None, [], error
+def labeled_rows(file: str, target: str) -> tuple[pd.DataFrame, list[str]]:
+    """Load a CSV for learning or scoring against `target`: the rows that have one, and notes for the user."""
+    df = load_csv(file, target)
     problem = target_problem(target, df[target])
     if problem:
-        return None, [], {"error": problem}
+        raise Stop(problem)
     missing = int(df[target].isna().sum())
     if not missing:
-        return df, [], None
+        return df, []
     df = df[df[target].notna()].reset_index(drop=True)
     values = df[target]
     if pd.api.types.is_float_dtype(values) and (values % 1 == 0).all():
         df[target] = values.astype("int64")  # Empty cells had turned whole numbers into decimals.
-    return df, [f"Left out {missing:,} row(s) with an empty '{target}'."], None
+    return df, [f"Left out {missing:,} row(s) with an empty '{target}'."]
+
+
+def load_labeled(file: str, target: str) -> tuple[pd.DataFrame | None, list[str], dict | None]:
+    """`labeled_rows` in the (rows, notes, error) form that exported training scripts call."""
+    try:
+        return *labeled_rows(file, target), None
+    except Stop as stop:
+        return None, [], stop.reply

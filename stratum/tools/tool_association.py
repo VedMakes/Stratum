@@ -9,7 +9,7 @@ from scipy.stats.contingency import expected_freq
 
 from ..columns import is_number
 from ..data.drift import chi2_effect
-from ..common import json_safe, load_csv
+from ..common import json_safe, load_csv, tool
 from ..session import ensure_session, log_event, save_artifact
 
 
@@ -144,6 +144,7 @@ def _categorical_result(feature: pd.Series, positive: pd.Series,
     }, warnings
 
 
+@tool
 def run_association(
     file: str,
     outcome: str,
@@ -159,9 +160,7 @@ def run_association(
         return {"error": "features must not contain duplicates."}
     if bootstrap_samples < 100 or bootstrap_samples > 5000:
         return {"error": "bootstrap_samples must be between 100 and 5000."}
-    df, error = load_csv(file, outcome)
-    if error:
-        return error
+    df = load_csv(file, outcome)
     missing_columns = [name for name in [*features] if name not in df.columns]
     if missing_columns:
         return {"error": f"Feature columns not found: {missing_columns}"}
@@ -197,9 +196,7 @@ def run_association(
         if not pd.api.types.is_numeric_dtype(df[name]) and df[name].nunique(dropna=True) > MAX_CATEGORIES:
             return {"error": f"Feature '{name}' has more than {MAX_CATEGORIES} categories; select or group categories explicitly."}
 
-    resolved_sid, error = ensure_session(sid, str(Path(file).expanduser().resolve()), outcome)
-    if error:
-        return error
+    resolved_sid = ensure_session(sid, str(Path(file).expanduser().resolve()), outcome)
     rng = np.random.default_rng(seed)
     positive = positive_mask
     results = []

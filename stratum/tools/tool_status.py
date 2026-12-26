@@ -10,6 +10,7 @@ from ..data.splitter import file_sha256
 from ..integrations import PROVIDER_CAPABILITIES
 from ..assurance_runtime import assessment_runtime_mismatches
 from ..session import (
+    retire_old_policy,
     get_artifacts,
     get_assurance_records,
     get_decisions,
@@ -26,6 +27,7 @@ from ..session import (
     get_workflow_blockers,
     invalidate_assessments,
 )
+from .split_common import _find_split_manifest, split_problem
 
 
 def _best_run(runs: list[dict]) -> dict | None:
@@ -194,11 +196,7 @@ def _refresh_assessment_freshness(sid: str, dataset_path: str, records: dict) ->
             reasons.append(reason)
         elif assessment.get("split_id"):
             invalidated = []
-            from .tool_assurance import _saved_split_integrity_error
-
-            split_error = _saved_split_integrity_error(
-                sid, assessment["split_id"], source_sha256
-            )
+            split_error = split_problem(_find_split_manifest(sid, assessment["split_id"]), source_sha256)
             if split_error:
                 invalidated = invalidate_assessments(
                     sid,
@@ -311,11 +309,7 @@ def session_status(sid: str | None = None, file: str | None = None) -> dict:
         }
 
     sid = session["sid"]
-    invalidate_assessments(
-        sid, trigger="assurance_policy_updated",
-        reason=f"Assurance policy version changed to {ASSURANCE_POLICY_VERSION}.",
-        policy_version=ASSURANCE_POLICY_VERSION,
-    )
+    retire_old_policy(sid, ASSURANCE_POLICY_VERSION)
     assurance_records = get_assurance_records(sid)
     source_freshness = _refresh_assessment_freshness(
         sid, session.get("dataset_path") or "", assurance_records

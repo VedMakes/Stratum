@@ -7,8 +7,10 @@ import uuid
 
 from ..assurance import CandidateFreeze
 from ..provenance import verify_run_artifact
-from ..session import get_candidate_freeze, get_run, save_candidate_freeze
+from ..session import get_candidate_freeze, save_candidate_freeze
 from .tool_operating_point import latest_operating_point
+from ..common import tool
+from .eval_common import find_run
 
 
 def _candidate_fingerprint(run: dict, artifact_sha256: str, operating_point: dict | None = None) -> str:
@@ -28,12 +30,9 @@ def _candidate_fingerprint(run: dict, artifact_sha256: str, operating_point: dic
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
+@tool
 def run_freeze_candidate(model_id: str, sid: str | None = None) -> dict:
-    run = get_run(model_id)
-    if not run:
-        return {"error": f"Model '{model_id}' not found."}
-    if sid and sid != run["sid"]:
-        return {"error": f"Model '{model_id}' does not belong to session '{sid}'."}
+    run = find_run(model_id, sid)
     integrity = verify_run_artifact(run)
     if "error" in integrity:
         return {"error": integrity["error"]}

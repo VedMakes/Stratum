@@ -13,8 +13,8 @@ from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.model_selection import GroupKFold, TimeSeriesSplit
 from sklearn.tree import DecisionTreeClassifier, export_text
 
-from ..columns import load_labeled
-from ..common import stratum_home
+from ..columns import labeled_rows
+from ..common import Stop, stratum_home, tool
 from ..core import core_policy, core_train
 from ..scoring import metric_key, normalize_direction, resolve_scorer, score_estimator
 from ..data.contracts import build_data_contract
@@ -22,6 +22,7 @@ from ..data.splitter import file_sha256, frame_fingerprint, rowset_fingerprint
 from ..integrations.mlflow_tracking import MLflowTrackingProvider
 from ..assurance_runtime import assessment_runtime_mismatches
 from .eval_common import (
+    stop_if_blocked,
     calibration_bins,
     evaluation_warnings,
     evaluate_predictions,
@@ -31,6 +32,7 @@ from .eval_common import (
 from .split_common import _load_saved_split, repeatable_split, walk_forward
 
 from ..session import (
+    current_spec, retire_old_policy,
     ensure_session,
     finalize_evaluation_use,
     get_artifacts,
@@ -39,7 +41,6 @@ from ..session import (
     get_flags,
     get_experiment_specs,
     get_session_by_file,
-    get_workflow_blockers,
     invalidate_assessments,
     save_evaluation_use,
     save_run,
@@ -209,42 +210,30 @@ def _baseline_evaluation(
     }
 
 
-class _Stop(Exception):
-    """Training cannot go on; carries the reply for the caller."""
-
-    def __init__(self, reply: dict):
-        super().__init__(reply["error"])
-        self.reply = reply
-
-
 def _check_arguments(audit_mode, exclude_features, n_trials, timeout, search_space, search_space_mode, params) -> None:
     if audit_mode not in {"required", "exploratory"}:
-        raise _Stop({"error": "audit_mode must be required or exploratory."})
+        raise Stop("audit_mode must be required or exploratory.")
     if exclude_features is not None and (
         not isinstance(exclude_features, list)
         or any(not isinstance(item, str) for item in exclude_features)
     ):
-        raise _Stop({"error": "exclude_features must be a list of column names."})
+        raise Stop("exclude_features must be a list of column names.")
     if n_trials is not None and (
         type(n_trials) is not int or not 1 <= n_trials <= MAX_TUNING_TRIALS
     ):
-        raise _Stop({"error": f"n_trials must be an integer from 1 to {MAX_TUNING_TRIALS}."})
+        raise Stop(f"n_trials must be an integer from 1 to {MAX_TUNING_TRIALS}.")
     if timeout is not None and (
         type(timeout) is not int or not 1 <= timeout <= MAX_TUNING_TIMEOUT_SECONDS
     ):
-        raise _Stop({
-            "error": (
-                f"timeout must be an integer from 1 to {MAX_TUNING_TIMEOUT_SECONDS} seconds."
-            )
-        })
+        raise Stop(f"timeout must be an integer from 1 to {MAX_TUNING_TIMEOUT_SECONDS} seconds.")
     if search_space is not None and not isinstance(search_space, dict):
-        raise _Stop({"error": "search_space must be a JSON object keyed by model parameter name."})
+        raise Stop("search_space must be a JSON object keyed by model parameter name.")
     if search_space_mode not in {"replace", "extend"}:
-        raise _Stop({"error": "search_space_mode must be 'replace' or 'extend'."})
+        raise Stop("search_space_mode must be 'replace' or 'extend'.")
     if params is not None and not isinstance(params, dict):
-        raise _Stop({"error": "params must be a JSON object of model parameter values."})
+        raise Stop("params must be a JSON object of model parameter values.")
     if not _is_tuned(params, search_space) and (n_trials is not None or timeout is not None):
-        raise _Stop({"error": "n_trials and timeout need tuning; add search_space or drop params."})
+        raise Stop("n_trials and timeout need tuning; add search_space or drop params.")
 
 
 def _is_tuned(params: dict | None, search_space: dict | None) -> bool:
@@ -266,32 +255,12 @@ def _approved_experiment(sid: str, file: str, split_id: str | None, experiment_i
             changed_data_fingerprint=current_fingerprint,
         )
     if experiment_specs:
-        policy_invalidations = invalidate_assessments(
-            sid, trigger="assurance_policy_updated",
-            reason=f"Assurance policy version changed to {ASSURANCE_POLICY_VERSION}.",
-            policy_version=ASSURANCE_POLICY_VERSION,
-        )
-        invalidated_assessments.extend(policy_invalidations)
-    blockers = get_workflow_blockers(sid)
-    if blockers:
-        raise _Stop({
-            "error": "Training is blocked by unresolved domain decisions.",
-            "sid": sid,
-            "recommended_action": "ask_user",
-            "blocked_decisions": blockers,
-            "invalidated_assessments": [item["assessment_id"] for item in invalidated_assessments],
-        })
+        invalidated_assessments.extend(retire_old_policy(sid, ASSURANCE_POLICY_VERSION))
+    invalidated_ids = [item["assessment_id"] for item in invalidated_assessments]
+    stop_if_blocked(sid, "Training", invalidated_assessments=invalidated_ids)
     if not experiment_specs:
         return None, None
-    available_experiments = {item["experiment_id"] for item in experiment_specs}
-    if experiment_id is None:
-        if len(available_experiments) != 1:
-            raise _Stop({"error": "Pass experiment_id because this session has multiple assurance experiments."})
-        experiment_id = next(iter(available_experiments))
-    matching_specs = [item for item in experiment_specs if item["experiment_id"] == experiment_id]
-    if not matching_specs:
-        raise _Stop({"error": f"Experiment '{experiment_id}' was not found in this session."})
-    latest_spec = max(matching_specs, key=lambda item: item["version"])
+    latest_spec = current_spec(sid, experiment_id)
     records = get_assurance_records(sid)
     assessments = [
         item for item in records["assessments"]
@@ -300,12 +269,12 @@ def _approved_experiment(sid: str, file: str, split_id: str | None, experiment_i
     ]
     current_assessment = assessments[-1] if assessments else None
     if current_fingerprint != latest_spec["dataset_fingerprint"]:
-        raise _Stop({
-            "error": "Training is blocked because the dataset differs from the active assurance specification.",
-            "sid": sid,
-            "recommended_action": "reassess_dataset",
-            "invalidated_assessments": [item["assessment_id"] for item in invalidated_assessments],
-        })
+        raise Stop(
+            "Training is blocked because the dataset differs from the active assurance specification.",
+            sid=sid,
+            recommended_action="reassess_dataset",
+            invalidated_assessments=invalidated_ids,
+        )
     if current_assessment and current_assessment.get("status") == "ready_for_training":
         provider_mismatches = assessment_runtime_mismatches(
             records.get("provider_executions", []), current_assessment["assessment_id"]
@@ -321,28 +290,28 @@ def _approved_experiment(sid: str, file: str, split_id: str | None, experiment_i
                 experiment_id=latest_spec["experiment_id"],
                 split_id=current_assessment.get("split_id"),
             )
-            raise _Stop({
-                "error": "Training is blocked because the assessment runtime changed.",
-                "sid": sid,
-                "assessment_status": "stale",
-                "recommended_action": "rerun_assurance_assessment",
-                "assessment_runtime_changes": provider_mismatches,
-                "invalidated_assessments": [item["assessment_id"] for item in invalidated],
-            })
+            raise Stop(
+                "Training is blocked because the assessment runtime changed.",
+                sid=sid,
+                assessment_status="stale",
+                recommended_action="rerun_assurance_assessment",
+                assessment_runtime_changes=provider_mismatches,
+                invalidated_assessments=[item["assessment_id"] for item in invalidated],
+            )
     if (
         current_assessment is None
         or current_assessment["status"] != "ready_for_training"
         or not current_assessment.get("split_id")
         or split_id != current_assessment["split_id"]
     ):
-        raise _Stop({
-            "error": "Training is blocked until a ready_for_training assurance assessment approves the exact split_id.",
-            "sid": sid,
-            "assessment_status": current_assessment["status"] if current_assessment else "not_assessed",
-            "required_split_id": current_assessment.get("split_id") if current_assessment else None,
-            "recommended_action": "complete_assurance_assessment",
-            "invalidated_assessments": [item["assessment_id"] for item in invalidated_assessments],
-        })
+        raise Stop(
+            "Training is blocked until a ready_for_training assurance assessment approves the exact split_id.",
+            sid=sid,
+            assessment_status=current_assessment["status"] if current_assessment else "not_assessed",
+            required_split_id=current_assessment.get("split_id") if current_assessment else None,
+            recommended_action="complete_assurance_assessment",
+            invalidated_assessments=invalidated_ids,
+        )
     return latest_spec, current_assessment
 
 
@@ -358,10 +327,10 @@ def _check_matches_spec(spec: dict, target: str, task: str, metric: str | None, 
         ("metric direction", direction, "metric_direction", "expected_metric_direction"),
     ):
         if requested is not None and requested != spec[key]:
-            raise _Stop({
-                "error": f"Requested {label} conflicts with the active assurance specification.",
-                reply_key: spec[key],
-            })
+            raise Stop(
+                f"Requested {label} conflicts with the active assurance specification.",
+                **{reply_key: spec[key]},
+            )
 
 
 def _default_split(df: pd.DataFrame, target: str, task: str, file: str):
@@ -391,13 +360,13 @@ def _select_features(columns: list[str], spec: dict | None, exclude_features: li
             if (spec["feature_availability"].get(name) or {}).get("state") == "confirmed"
         ]
         if not columns:
-            raise _Stop({"error": "Assurance specification has no confirmed model features.", "sid": sid})
+            raise Stop("Assurance specification has no confirmed model features.", sid=sid)
     missing_exclusions = sorted(set(exclude_features or []) - set(columns))
     if missing_exclusions:
-        raise _Stop({"error": f"Excluded features are not in the selected feature set: {missing_exclusions}"})
+        raise Stop(f"Excluded features are not in the selected feature set: {missing_exclusions}")
     columns = [name for name in columns if name not in (exclude_features or [])]
     if not columns:
-        raise _Stop({"error": "No model features remain after exclusions."})
+        raise Stop("No model features remain after exclusions.")
     return columns
 
 
@@ -409,7 +378,7 @@ def _audit_features(
     if not active_spec and audit_mode == "required" and not audit_artifacts:
         audit_result = run_audit(file, target, sid=sid)
         if "error" in audit_result:
-            raise _Stop({"error": f"Pre-training audit failed: {audit_result['error']}", "sid": sid})
+            raise Stop(f"Pre-training audit failed: {audit_result['error']}", sid=sid)
         audit_artifacts = [
             artifact for artifact in get_artifacts(sid, kind="audit")
             if artifact["artifact_id"] == audit_result["audit_artifact_id"]
@@ -422,51 +391,63 @@ def _audit_features(
         and flag["status"] != "rejected"
     ]
     if flagged:
-        raise _Stop({
-            "error": "Training is blocked by high-confidence audit flags on selected features.",
-            "sid": sid, "blocked_flags": flagged,
-            "recommended_action": "review_flags_or_exclude_features",
-        })
+        raise Stop(
+            "Training is blocked by high-confidence audit flags on selected features.",
+            sid=sid,
+            blocked_flags=flagged,
+            recommended_action="review_flags_or_exclude_features",
+        )
     return audit_artifacts
 
 
 def _check_classes(y_train: pd.Series, metric: str | None, sid: str) -> None:
     if y_train.nunique(dropna=True) < 2:
-        raise _Stop({"error": "Training split must contain at least two target classes."})
+        raise Stop("Training split must contain at least two target classes.")
     if metric is None:
         shares = y_train.value_counts(normalize=True)
         if shares.min() / shares.max() < SEVERE_IMBALANCE_RATIO:
-            raise _Stop({
-                "error": (
-                    "The target is severely imbalanced and no metric was chosen. Always predicting the "
-                    f"majority class would score {shares.max():.1%} accuracy. Ask the user which errors "
-                    "matter, then pass metric explicitly (accuracy is allowed if it is intended)."
-                ),
-                "error_code": "metric_required",
-                "sid": sid,
-                "recommended_action": "ask_user",
-                "majority_class_accuracy": float(shares.max()),
-                "smallest_class_rows": int(y_train.value_counts().min()),
-                "metric_examples": ["balanced_accuracy", "f1_macro", "accuracy"],
-            })
+            raise Stop(
+                "The target is severely imbalanced and no metric was chosen. Always predicting the "
+                f"majority class would score {shares.max():.1%} accuracy. Ask the user which errors "
+                "matter, then pass metric explicitly (accuracy is allowed if it is intended).",
+                error_code="metric_required",
+                sid=sid,
+                recommended_action="ask_user",
+                majority_class_accuracy=float(shares.max()),
+                smallest_class_rows=int(y_train.value_counts().min()),
+                metric_examples=["balanced_accuracy", "f1_macro", "accuracy"],
+            )
+        return
+    # A model that ignores the features shows whether the metric accepts these labels.
+    rows = np.zeros((len(y_train), 1))
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            score_estimator(DummyClassifier(strategy="prior").fit(rows, y_train), rows, y_train, metric)
+    except ValueError as exc:
+        raise Stop(
+            f"The metric '{metric}' cannot score this target's labels ({str(exc).rstrip('.')}). "
+            "Metrics that need one positive class work only on a target coded 0 and 1.",
+            error_code="metric_unsuitable",
+            sid=sid,
+            metric_examples=["balanced_accuracy", "f1_macro", "precision_macro", "roc_auc_ovr_weighted"],
+        )
 
 
 def _time_folds(train_df: pd.DataFrame, plan: dict, strategy: str):
     """Walk-forward folds for a validation plan, the row order they need, and how to record them."""
     if strategy == "group":
-        raise _Stop({
-            "error": (
-                "The configured time_series validation_plan cannot be combined with a "
-                "group outer split. Define a group-aware validation plan instead."
-            )
-        })
+        raise Stop(
+            "The configured time_series validation_plan cannot be combined with a "
+            "group outer split. Define a group-aware validation plan instead.",
+        )
     time_column = plan["time_column"]
     if time_column not in train_df.columns:
-        raise _Stop({"error": f"Validation time column '{time_column}' is absent from the saved training split."})
+        raise Stop(f"Validation time column '{time_column}' is absent from the saved training split.")
     try:
         splitter, order = walk_forward(train_df, time_column, plan["n_splits"], plan.get("gap_periods", 0))
     except (TypeError, ValueError) as exc:
-        raise _Stop({"error": f"Unable to honor the configured time_series validation_plan: {exc}"})
+        raise Stop(f"Unable to honor the configured time_series validation_plan: {exc}")
     return splitter, order, {
         "cv_strategy": "time_series_grouped_by_timestamp",
         "cv_splits": plan["n_splits"],
@@ -482,12 +463,12 @@ def _split_folds(train_df: pd.DataFrame, split_metadata: dict):
         groups = train_df[split_metadata["parameters"]["group_col"]]
         n_splits = min(5, int(groups.nunique()))
         if n_splits < 2:
-            raise _Stop({"error": "Group-aware tuning requires at least two training groups."})
+            raise Stop("Group-aware tuning requires at least two training groups.")
         return GroupKFold(n_splits=n_splits), groups.to_numpy(), {"cv_strategy": "group_kfold", "cv_splits": n_splits}
     if split_metadata["strategy"] == "temporal":
         n_splits = min(5, len(train_df) - 1)
         if n_splits < 2:
-            raise _Stop({"error": "Time-aware tuning requires at least three training rows."})
+            raise Stop("Time-aware tuning requires at least three training rows.")
         return TimeSeriesSplit(n_splits=n_splits), None, {"cv_strategy": "time_series", "cv_splits": n_splits}
     return None, None, {}
 
@@ -596,6 +577,7 @@ def _track(sid: str, model_id: str, metrics: dict, metadata: dict) -> dict:
     )
 
 
+@tool
 def run_train(
     file: str,
     target: str,
@@ -614,29 +596,15 @@ def run_train(
     exclude_features: list[str] | None = None,
     audit_mode: str = "required",
 ) -> dict:
-    try:
-        return _train(**locals())
-    except _Stop as stop:
-        return stop.reply
-
-
-def _train(
-    file, target, model, task, sid, split_id, experiment_id, metric, metric_direction, search_space,
-    search_space_mode, params, n_trials, timeout, exclude_features, audit_mode,
-) -> dict:
     _check_arguments(audit_mode, exclude_features, n_trials, timeout, search_space, search_space_mode, params)
     tune = _is_tuned(params, search_space)
-    df, notes, error = load_labeled(file, target)
-    if error:
-        return error
+    df, notes = labeled_rows(file, target)
     if split_id and not sid:
         existing_session = get_session_by_file(file)
         if not existing_session:
             return {"error": "Pass the sid returned by stratum_split when training with split_id."}
         sid = existing_session["sid"]
-    sid, error = ensure_session(sid, file, target)
-    if error:
-        return error
+    sid = ensure_session(sid, file, target)
     active_spec, active_assessment = _approved_experiment(sid, file, split_id, experiment_id)
     if active_spec:
         _check_matches_spec(active_spec, target, task, metric, metric_direction)
@@ -644,9 +612,7 @@ def _train(
         metric_direction = active_spec["metric_direction"]
 
     if split_id:
-        train_df, test_df, split_metadata, error = _load_saved_split(file, target, sid, split_id)
-        if error:
-            return error
+        train_df, test_df, split_metadata = _load_saved_split(file, target, sid, split_id)
     try:
         # The whole target settles the task; the training rows alone set the model and budget.
         task = core_policy()(df[target], len(df), task=task, model=model).task

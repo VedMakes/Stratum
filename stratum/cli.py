@@ -154,10 +154,12 @@ def _column_names(file: str, names: list[str] | None) -> list[str] | None:
     """Allow `--exclude-feature a,b` as well as repeating the flag."""
     if not names or not any("," in name for name in names):
         return names
-    from .common import load_csv
+    from .common import Stop, load_csv
 
-    df, _ = load_csv(file)
-    columns = set() if df is None else set(df.columns)
+    try:
+        columns = set(load_csv(file).columns)
+    except Stop:  # The command itself reports a file it cannot read.
+        columns = set()
     return [
         part for name in names
         for part in ([name] if name in columns else [item.strip() for item in name.split(",") if item.strip()])

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from ..audit import inspect_dataframe
-from ..columns import load_labeled
+from ..columns import labeled_rows
 from ..session import ensure_session, get_artifacts, save_artifact, save_flag
 from ..data.splitter import file_sha256
+from ..common import tool
 
 
 # Raise this when the audit can find something new, so files audited earlier are checked again.
@@ -19,13 +20,10 @@ def saved_audits(sid: str, file: str, target: str) -> list[dict]:
     ]
 
 
+@tool
 def run_audit(file: str, target: str, sid: str | None = None) -> dict:
-    df, target_warnings, error = load_labeled(file, target)
-    if error:
-        return error
-    sid, error = ensure_session(sid, file, target)
-    if error:
-        return error
+    df, target_warnings = labeled_rows(file, target)
+    sid = ensure_session(sid, file, target)
     flags, stats = inspect_dataframe(df, target)
     for flag in flags:
         flag["flag_id"] = save_flag(sid, flag)

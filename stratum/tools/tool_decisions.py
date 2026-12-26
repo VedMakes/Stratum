@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..common import json_safe
+from ..common import Stop, json_safe, tool
 from ..data.splitter import file_sha256
 from ..session import (
+    require_session,
     create_decision,
     get_artifacts,
     get_assurance_records,
@@ -23,16 +24,16 @@ from ..session import (
 from .tool_audit import saved_audits
 
 
-def _resolve_sid(sid: str | None = None, file: str | None = None) -> tuple[str | None, dict | None]:
+def _resolve_sid(sid: str | None = None, file: str | None = None) -> str:
     if sid:
-        return (sid, None) if get_session(sid) else (None, {"error": f"Session '{sid}' not found."})
-    if file:
-        session = get_session_by_file(file)
-        if session:
-            return session["sid"], None
-    return None, {"error": "Provide sid or a file with an existing session."}
+        return require_session(sid)["sid"]
+    session = get_session_by_file(file) if file else None
+    if not session:
+        raise Stop("Provide sid or a file with an existing session.")
+    return session["sid"]
 
 
+@tool
 def run_create_decision(
     sid: str,
     decision_type: str,
@@ -45,8 +46,7 @@ def run_create_decision(
     blocking: bool = False,
     source: str = "agent",
 ) -> dict:
-    if not get_session(sid):
-        return {"error": f"Session '{sid}' not found."}
+    require_session(sid)
     try:
         decision_id = create_decision(
             sid,
@@ -65,14 +65,13 @@ def run_create_decision(
     return json_safe({"sid": sid, "decision_id": decision_id})
 
 
+@tool
 def run_decisions(
     sid: str | None = None,
     file: str | None = None,
     status: str | None = None,
 ) -> dict:
-    resolved_sid, error = _resolve_sid(sid, file)
-    if error:
-        return error
+    resolved_sid = _resolve_sid(sid, file)
     return json_safe({
         "sid": resolved_sid,
         "decisions": get_decisions(resolved_sid, status=status),
@@ -105,6 +104,7 @@ def run_resolve_flag(sid: str, flag_id: str, status: str, comment: str) -> dict:
     return json_safe({"sid": sid, "flag": resolved})
 
 
+@tool
 def run_log_event(
     sid: str,
     actor: str,
@@ -112,8 +112,7 @@ def run_log_event(
     summary: str,
     payload: dict | None = None,
 ) -> dict:
-    if not get_session(sid):
-        return {"error": f"Session '{sid}' not found."}
+    require_session(sid)
     try:
         event_id = log_event(sid, actor, event_type, summary, payload)
     except ValueError as exc:
@@ -121,15 +120,14 @@ def run_log_event(
     return json_safe({"sid": sid, "event_id": event_id})
 
 
+@tool
 def run_journal(
     sid: str | None = None,
     file: str | None = None,
     event_type: str | None = None,
     limit: int = 30,
 ) -> dict:
-    resolved_sid, error = _resolve_sid(sid, file)
-    if error:
-        return error
+    resolved_sid = _resolve_sid(sid, file)
     return json_safe({
         "sid": resolved_sid,
         "journal": get_journal(resolved_sid, event_type=event_type, limit=limit),
@@ -214,10 +212,9 @@ def _workflow_step(session: dict, runs: list[dict]) -> tuple[str, str, dict | No
     )
 
 
+@tool
 def run_next_action(sid: str | None = None, file: str | None = None) -> dict:
-    resolved_sid, error = _resolve_sid(sid, file)
-    if error:
-        return error
+    resolved_sid = _resolve_sid(sid, file)
     runs = get_session_runs(resolved_sid)
     model_actions = ["validate", "segments", "stability", "explain"] if runs else []
     release_actions = ["predict", "export"] if runs else []

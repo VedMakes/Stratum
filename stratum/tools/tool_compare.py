@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from numbers import Real
 
-from ..session import get_artifacts, get_run
+from ..session import get_artifacts
 from ..scoring import primary_metric as _primary
+from ..common import tool
+from .eval_common import find_run
 
 
 def _comparability(a: dict, b: dict, metric_a: str, metric_b: str,
@@ -31,14 +33,9 @@ def _comparability(a: dict, b: dict, metric_a: str, metric_b: str,
     return {**checks, "comparable": not reasons, "reasons": reasons}
 
 
+@tool
 def run_compare(model_id_a: str, model_id_b: str, sid: str | None = None) -> dict:
-    a, b = get_run(model_id_a), get_run(model_id_b)
-    if not a:
-        return {"error": f"Model '{model_id_a}' not found. Train a model first."}
-    if not b:
-        return {"error": f"Model '{model_id_b}' not found. Train a model first."}
-    if sid and (a["sid"] != sid or b["sid"] != sid):
-        return {"error": "Both models must belong to the supplied session."}
+    a, b = find_run(model_id_a, sid), find_run(model_id_b, sid)
     metric_a, value_a, direction_a = _primary(a)
     metric_b, value_b, direction_b = _primary(b)
     comparability = _comparability(a, b, metric_a, metric_b, direction_a, direction_b)
@@ -100,7 +97,7 @@ def run_compare(model_id_a: str, model_id_b: str, sid: str | None = None) -> dic
         "metric_values": {"a": {"metric": metric_a, "value": value_a},
                           "b": {"metric": metric_b, "value": value_b}},
         "comparability": comparability,
-        "feature_rank_changes": sorted(changes, key=lambda x: abs(x["delta"]), reverse=True),
+        "feature_rank_changes": sorted(changes, key=lambda x: (-abs(x["delta"]), x["feature"])),
         "param_differences": params, "narrative": narrative,
         "tradeoffs": {
             "a": tradeoff(a, model_id_a),

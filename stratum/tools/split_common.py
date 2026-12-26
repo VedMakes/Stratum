@@ -7,7 +7,7 @@ import pandas as pd
 from sklearn.model_selection import TimeSeriesSplit, train_test_split
 
 from ..columns import parse_times
-from ..common import load_csv
+from ..common import Stop, load_csv
 from ..data.splitter import file_sha256
 from ..session import get_artifacts
 
@@ -87,41 +87,44 @@ def _find_split_manifest(sid: str, split_id: str) -> dict | None:
     return None
 
 
-def _load_saved_split(file: str, target: str, sid: str, split_id: str):
+def split_problem(manifest: dict | None, source_sha256: str) -> str | None:
+    """Why a saved split can no longer be trusted, or None."""
+    if manifest is None:
+        return "The saved split manifest is unavailable."
+    if manifest.get("source_sha256") != source_sha256:
+        return "Source CSV changed after the split was created; create a new split."
+    try:
+        for part, name in (("train", "training"), ("test", "test")):
+            if file_sha256(manifest[f"{part}_path"]) != manifest.get(f"{part}_sha256"):
+                return f"Saved {name} split changed after creation; create a new split."
+    except (KeyError, OSError) as exc:
+        return f"Saved split files are unavailable: {exc}"
+    return None
+
+
+def _load_saved_split(file: str, target: str, sid: str, split_id: str) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     manifest = _find_split_manifest(sid, split_id)
     if not manifest:
-        return None, None, None, {"error": f"Split '{split_id}' was not found in session '{sid}'."}
+        raise Stop(f"Split '{split_id}' was not found in session '{sid}'.")
     if manifest.get("target") != target:
-        return None, None, None, {"error": f"Split '{split_id}' was created for a different target."}
-    try:
-        if file_sha256(file) != manifest.get("source_sha256"):
-            return None, None, None, {"error": "Source CSV changed after the split was created; create a new split."}
-        train_path = manifest["train_path"]
-        test_path = manifest["test_path"]
-        if file_sha256(train_path) != manifest.get("train_sha256"):
-            return None, None, None, {"error": "Saved training split changed after creation; create a new split."}
-        if file_sha256(test_path) != manifest.get("test_sha256"):
-            return None, None, None, {"error": "Saved test split changed after creation; create a new split."}
-    except (KeyError, OSError) as exc:
-        return None, None, None, {"error": f"Saved split files are unavailable: {exc}"}
-
-    train_df, error = load_csv(train_path, target)
-    if error:
-        return None, None, None, {"error": f"Unable to load saved training split: {error['error']}"}
-    test_df, error = load_csv(test_path, target)
-    if error:
-        return None, None, None, {"error": f"Unable to load saved test split: {error['error']}"}
-    excluded_feature = manifest.get("excluded_feature")
-    train_features = [
-        col for col in train_df.columns if col != target and col != excluded_feature
-    ]
-    test_features = [
-        col for col in test_df.columns if col != target and col != excluded_feature
-    ]
+        raise Stop(f"Split '{split_id}' was created for a different target.")
+    problem = split_problem(manifest, file_sha256(file))
+    if problem:
+        raise Stop(problem)
+    frames = []
+    for part, name in (("train", "training"), ("test", "test")):
+        try:
+            frames.append(load_csv(manifest[f"{part}_path"], target))
+        except Stop as stop:
+            raise Stop(f"Unable to load saved {name} split: {stop}") from stop
+    train_df, test_df = frames
+    train_features, test_features = (
+        [name for name in frame.columns if name not in (target, manifest.get("excluded_feature"))] for frame in frames
+    )
     if train_features != test_features:
-        return None, None, None, {"error": "Saved train and test splits have different feature schemas."}
+        raise Stop("Saved train and test splits have different feature schemas.")
     if not train_features:
-        return None, None, None, {"error": "Saved split has no usable model features."}
+        raise Stop("Saved split has no usable model features.")
     if train_df[target].isna().any() or test_df[target].isna().any():
-        return None, None, None, {"error": "Training and test splits must not contain null target values."}
-    return train_df, test_df, manifest, None
+        raise Stop("Training and test splits must not contain null target values.")
+    return train_df, test_df, manifest

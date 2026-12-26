@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import csv
 import difflib
+import functools
+import inspect
 import io
 import os
 from pathlib import Path
@@ -9,6 +11,33 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+
+
+class Stop(Exception):
+    """A tool cannot go on. Raise it from any depth; `@tool` turns it into the reply the caller sees."""
+
+    def __init__(self, error: str, **details):
+        super().__init__(error)
+        self.reply = {"error": error, **details}
+
+
+def tool(function):
+    """Make a tool answer with an error reply when anything it calls raises `Stop`."""
+    if inspect.iscoroutinefunction(function):
+        @functools.wraps(function)
+        async def run(*args, **kwargs):
+            try:
+                return await function(*args, **kwargs)
+            except Stop as stop:
+                return stop.reply
+    else:
+        @functools.wraps(function)
+        def run(*args, **kwargs):
+            try:
+                return function(*args, **kwargs)
+            except Stop as stop:
+                return stop.reply
+    return run
 
 
 def _detect_csv_delimiter(sample: str) -> str:
@@ -45,33 +74,31 @@ def _read_text_table(path: Path, **encoding) -> pd.DataFrame:
     return _blank_cells_to_missing(pd.read_csv(path, sep=delimiter, **encoding))
 
 
-def load_csv(file: str, target: str | None = None) -> tuple[pd.DataFrame | None, dict | None]:
+def load_csv(file: str, target: str | None = None) -> pd.DataFrame:
     path = Path(file).expanduser()
     if not path.is_file():
-        return None, {"error": f"File not found: {path}"}
+        raise Stop(f"File not found: {path}")
     with path.open("rb") as source:
         signature = source.read(4)
     if path.suffix.lower() in {".xlsx", ".xls", ".xlsm", ".ods"} or signature in {b"PK\x03\x04", b"\xd0\xcf\x11\xe0"}:
-        return None, {"error": f"'{path}' is a spreadsheet, not a CSV. Open it and save the sheet as CSV first."}
+        raise Stop(f"'{path}' is a spreadsheet, not a CSV. Open it and save the sheet as CSV first.")
     try:
         try:
             df = _read_text_table(path, encoding="utf-8-sig", encoding_errors="strict")
         except UnicodeDecodeError:  # Older Excel exports use the Windows encoding.
             df = _read_text_table(path, encoding="cp1252", encoding_errors="replace")
     except csv.Error as exc:
-        return None, {"error": f"Unable to infer CSV delimiter for '{path}': {exc}"}
+        raise Stop(f"Unable to infer CSV delimiter for '{path}': {exc}") from exc
     except Exception as exc:
-        return None, {"error": f"Unable to read CSV '{path}': {exc}"}
+        raise Stop(f"Unable to read CSV '{path}': {exc}") from exc
     if target is not None and target not in df.columns:
         names = {str(name).lower(): str(name) for name in df.columns}
         close = difflib.get_close_matches(target.lower(), names, n=1)
         hint = f"Did you mean '{names[close[0]]}'? " if close else ""
-        return None, {
-            "error": f"Column '{target}' not found. {hint}Available columns: {list(df.columns)}"
-        }
+        raise Stop(f"Column '{target}' not found. {hint}Available columns: {list(df.columns)}")
     if df.empty:
-        return None, {"error": f"CSV file is empty: {path}"}
-    return df, None
+        raise Stop(f"CSV file is empty: {path}")
+    return df
 
 
 def json_safe(value: Any) -> Any:

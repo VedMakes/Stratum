@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from ..common import json_safe, load_csv
+from ..common import json_safe, load_csv, tool
 from ..data.contracts import build_data_contract, compare_to_contract
-from ..session import get_artifacts, get_run, save_artifact
+from ..session import get_artifacts, save_artifact
+from .eval_common import find_run
 
 
 def latest_contract(sid: str, model_id: str | None = None) -> dict | None:
@@ -16,6 +17,7 @@ def latest_contract(sid: str, model_id: str | None = None) -> dict | None:
     return None
 
 
+@tool
 def run_schema_check(
     file: str,
     model_id: str | None = None,
@@ -24,18 +26,12 @@ def run_schema_check(
     target: str | None = None,
     prediction_data: bool = True,
 ) -> dict:
-    run = get_run(model_id) if model_id else None
-    if model_id and not run:
-        return {"error": f"Model '{model_id}' not found. Train a model first."}
-    if sid and run and sid != run["sid"]:
-        return {"error": f"Model '{model_id}' does not belong to session '{sid}'."}
+    run = find_run(model_id, sid) if model_id else None
 
     contract = None
     contract_source = None
     if reference_file:
-        ref, error = load_csv(reference_file, target)
-        if error:
-            return error
+        ref = load_csv(reference_file, target)
         contract = build_data_contract(ref, target)
         contract_source = reference_file
     elif run:
@@ -56,9 +52,7 @@ def run_schema_check(
     else:
         return {"error": "Provide model_id, sid, or reference_file to choose a schema contract."}
 
-    df, error = load_csv(file)
-    if error:
-        return error
+    df = load_csv(file)
     result = compare_to_contract(
         contract,
         df,

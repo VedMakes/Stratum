@@ -235,10 +235,8 @@ def test_provider_health_reports_unsupported_api_without_claiming_capabilities(m
     def unavailable_api():
         raise ImportError("API missing")
 
-    result = assurance_tool._health(
-        "example-provider", "example-distribution", ["example-capability"],
-        "2026-01-01T00:00:00+00:00", unavailable_api,
-    )
+    monkeypatch.setitem(assurance_tool._PROVIDER_API_CHECKS, "example-provider", unavailable_api)
+    result = assurance_tool._health("example-provider", ["example-capability"], "2026-01-01T00:00:00+00:00")
 
     assert result["installed"] is True
     assert result["status"] == "unsupported"

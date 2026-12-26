@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from ..common import json_safe
+from ..common import json_safe, tool
 from ..session import save_artifact
 from .eval_common import (
     evaluate_predictions,
@@ -12,6 +12,7 @@ from .eval_common import (
 )
 
 
+@tool
 def run_group_evaluation(
     model_id: str,
     file: str,
@@ -20,12 +21,8 @@ def run_group_evaluation(
     sid: str | None = None,
     min_support: int = 30,
 ) -> dict:
-    run, estimator, error = load_run_model(model_id, sid)
-    if error:
-        return error
-    df, X, y, error = load_labeled_frame(file, run, target)
-    if error:
-        return error
+    run, estimator = load_run_model(model_id, sid)
+    df, X, y = load_labeled_frame(file, run, target)
     if group_col not in df.columns:
         return {"error": f"Group column '{group_col}' was not found in the labeled CSV."}
     if group_col == (target or run.get("target_col")):

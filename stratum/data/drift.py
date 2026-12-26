@@ -5,7 +5,7 @@ import pandas as pd
 from pathlib import Path
 from scipy.stats import chi2_contingency, ks_2samp
 
-from ..common import json_safe, load_csv
+from ..common import Stop, json_safe, load_csv, tool
 from ..provenance import category_fingerprint
 from ..session import ensure_session, save_artifact
 
@@ -42,12 +42,11 @@ def chi2_effect(table: np.ndarray, correction: bool = True) -> tuple[float, floa
     return float(chi2), float(p_value), float(np.sqrt(chi2 / (np.sum(table) * (min(table.shape) - 1))))
 
 
-def _validate_thresholds(psi_mild: float, psi_significant: float, psi_high: float, p_value: float) -> str | None:
+def _validate_thresholds(psi_mild: float, psi_significant: float, psi_high: float, p_value: float) -> None:
     if not 0 < psi_mild < psi_significant < psi_high:
-        return "PSI thresholds must satisfy 0 < mild < significant < high."
+        raise Stop("PSI thresholds must satisfy 0 < mild < significant < high.")
     if not 0 < p_value < 1:
-        return "p_value_threshold must be between 0 and 1."
-    return None
+        raise Stop("p_value_threshold must be between 0 and 1.")
 
 
 def _finalize_drift(
@@ -187,6 +186,7 @@ def _profile_column_drift(name: str, profile: dict, series: pd.Series) -> tuple[
     }, warnings)
 
 
+@tool
 def run_drift_profile(
     reference_profile: dict,
     current: str,
@@ -198,14 +198,10 @@ def run_drift_profile(
     psi_high_threshold: float = .5,
     p_value_threshold: float = .05,
 ) -> dict:
-    error = _validate_thresholds(
+    _validate_thresholds(
         psi_mild_threshold, psi_significant_threshold, psi_high_threshold, p_value_threshold
     )
-    if error:
-        return {"error": error}
-    cur, error = load_csv(current)
-    if error:
-        return error
+    cur = load_csv(current)
     columns = []
     warnings = []
     reference_rows = int(reference_profile.get("rows", 0))
@@ -250,6 +246,7 @@ def run_drift_profile(
     return json_safe(result)
 
 
+@tool
 def run_drift(
     reference: str,
     current: str,
@@ -260,20 +257,12 @@ def run_drift(
     psi_high_threshold: float = .5,
     p_value_threshold: float = .05,
 ) -> dict:
-    error = _validate_thresholds(
+    _validate_thresholds(
         psi_mild_threshold, psi_significant_threshold, psi_high_threshold, p_value_threshold
     )
-    if error:
-        return {"error": error}
-    ref, error = load_csv(reference)
-    if error:
-        return error
-    cur, error = load_csv(current)
-    if error:
-        return error
-    sid, error = ensure_session(sid, reference, target or "")
-    if error:
-        return error
+    ref = load_csv(reference)
+    cur = load_csv(current)
+    sid = ensure_session(sid, reference, target or "")
     columns = [col for col in ref.columns if col in cur.columns and col != target]
     if not columns:
         return {"error": "Reference and current CSVs have no comparable feature columns"}

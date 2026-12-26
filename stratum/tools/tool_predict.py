@@ -8,11 +8,11 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from ..common import json_safe, load_csv
+from ..common import json_safe, load_csv, tool
 from ..data.contracts import compare_to_contract
 from ..provenance import verify_run_artifact
-from ..session import get_artifacts_by_kind, get_run, get_workflow_blockers, save_artifact
-from .eval_common import match_positive_label, select_positive
+from ..session import get_artifacts_by_kind, save_artifact
+from .eval_common import find_run, match_positive_label, select_positive, stop_if_blocked
 from .tool_operating_point import latest_operating_point
 from .tool_schema_check import latest_contract
 
@@ -33,25 +33,15 @@ def _is_own_predictions_file(path: Path) -> bool:
     )
 
 
+@tool
 def run_predict(
     model_id: str, file: str, output_path: str | None = None, sid: str | None = None,
     positive_label=None, threshold: float | None = None,
     output_columns: list[str] | None = None, overwrite: bool = False,
     max_rows: int | None = None, top_k: int | None = None,
 ) -> dict:
-    run = get_run(model_id)
-    if not run:
-        return {"error": f"Model '{model_id}' not found. Train a model first."}
-    if sid and sid != run["sid"]:
-        return {"error": f"Model '{model_id}' does not belong to session '{sid}'."}
-    blockers = get_workflow_blockers(run["sid"])
-    if blockers:
-        return {
-            "error": "Prediction is blocked by unresolved domain decisions.",
-            "sid": run["sid"],
-            "recommended_action": "ask_user",
-            "blocked_decisions": blockers,
-        }
+    run = find_run(model_id, sid)
+    stop_if_blocked(run["sid"], "Prediction")
     if not run.get("artifact_path"):
         return {"error": f"Model '{model_id}' has no fitted artifact path."}
     integrity = verify_run_artifact(run)
@@ -79,9 +69,7 @@ def run_predict(
         if saved_path.resolve() == Path(file).expanduser().resolve() or not _is_own_predictions_file(saved_path):
             return {"error": f"overwrite only replaces predictions files Stratum wrote: {saved_path}"}
 
-    df, error = load_csv(file)
-    if error:
-        return error
+    df = load_csv(file)
     features = list(run.get("feature_names") or [])
     if not features:
         return {"error": f"Model '{model_id}' does not record feature names."}

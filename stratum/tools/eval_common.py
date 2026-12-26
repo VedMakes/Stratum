@@ -21,41 +21,56 @@ from sklearn.metrics import (
     roc_auc_score,
 )
 
-from ..columns import load_labeled
+from ..columns import labeled_rows
+from ..common import Stop
 from ..provenance import verify_run_artifact
-from ..session import get_run
+from ..session import get_run, get_workflow_blockers
 
 
-def load_run_model(model_id: str, sid: str | None = None) -> tuple[dict | None, Any | None, dict | None]:
+def find_run(model_id: str, sid: str | None = None) -> dict:
     run = get_run(model_id)
     if not run:
-        return None, None, {"error": f"Model '{model_id}' not found. Train a model first."}
+        raise Stop(f"Model '{model_id}' not found. Train a model first.")
     if sid and sid != run["sid"]:
-        return None, None, {"error": f"Model '{model_id}' does not belong to session '{sid}'."}
+        raise Stop(f"Model '{model_id}' does not belong to session '{sid}'.")
+    return run
+
+
+def stop_if_blocked(sid: str, action: str, **details) -> None:
+    """Refuse `action` while the user still has a blocking decision to make."""
+    blockers = get_workflow_blockers(sid)
+    if blockers:
+        raise Stop(
+            f"{action} is blocked by unresolved domain decisions.",
+            sid=sid, recommended_action="ask_user", blocked_decisions=blockers, **details,
+        )
+
+
+def load_run_model(model_id: str, sid: str | None = None) -> tuple[dict, Any]:
+    """A run and its fitted model, once the saved file is proven to be the one that was trained."""
+    run = find_run(model_id, sid)
     if not run.get("artifact_path"):
-        return None, None, {"error": f"Model '{model_id}' has no fitted artifact path."}
+        raise Stop(f"Model '{model_id}' has no fitted artifact path.")
     integrity = verify_run_artifact(run)
     if "error" in integrity:
-        return None, None, {"error": integrity["error"]}
+        raise Stop(integrity["error"])
+    run["integrity_warnings"] = integrity["warnings"]
     try:
-        run["integrity_warnings"] = integrity["warnings"]
-        return run, joblib.load(integrity["artifact_path"]), None
+        return run, joblib.load(integrity["artifact_path"])
     except Exception as exc:
-        return None, None, {"error": f"Unable to load model artifact: {type(exc).__name__}: {exc}"}
+        raise Stop(f"Unable to load model artifact: {type(exc).__name__}: {exc}") from exc
 
 
-def load_labeled_frame(file: str, run: dict, target: str | None = None) -> tuple[pd.DataFrame | None, pd.DataFrame | None, pd.Series | None, dict | None]:
+def load_labeled_frame(file: str, run: dict, target: str | None = None) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series]:
     target = target or run.get("target_col")
     if not target:
-        return None, None, None, {"error": "Target column is required because the run does not record one."}
-    df, _, error = load_labeled(file, target)
-    if error:
-        return None, None, None, error
+        raise Stop("Target column is required because the run does not record one.")
+    df, _ = labeled_rows(file, target)
     features = list(run.get("feature_names") or [])
     missing = [name for name in features if name not in df.columns]
     if missing:
-        return None, None, None, {"error": f"Input CSV is missing required feature columns: {missing}"}
-    return df, df[features].copy(), df[target], None
+        raise Stop(f"Input CSV is missing required feature columns: {missing}")
+    return df, df[features].copy(), df[target]
 
 
 def match_positive_label(classes: list, requested):

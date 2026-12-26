@@ -68,7 +68,7 @@ def test_rule_is_chosen_on_training_rows_then_frozen_and_validated(trained, tmp_
     assert "positive_label" in run_operating_point(model_id, path)["error"]
     assert "Choose one" in run_operating_point(model_id, path, "yes", metric="positive_f1", top_k=5)["error"]
 
-    train_df, _ = _training_rows(get_run(model_id), path)
+    train_df = _training_rows(get_run(model_id), path)
     chosen = run_operating_point(model_id, path, "yes", min_precision=.7)
 
     assert "error" not in chosen, chosen

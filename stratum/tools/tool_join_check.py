@@ -3,11 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 
 
-from ..common import json_safe, load_csv
+from ..common import json_safe, load_csv, tool
 from ..data.splitter import file_sha256, rowset_fingerprint
-from ..session import get_session, save_artifact
+from ..session import require_session, save_artifact
 
 
+@tool
 def run_join_check(
     left_file: str,
     right_file: str,
@@ -23,26 +24,18 @@ def run_join_check(
         return {"error": "output_file and sid must be supplied together to bind the join check."}
     left_path = Path(left_file).expanduser().resolve()
     right_path = Path(right_file).expanduser().resolve()
-    left, error = load_csv(str(left_path))
-    if error:
-        return error
-    right, error = load_csv(str(right_path))
-    if error:
-        return error
+    left = load_csv(str(left_path))
+    right = load_csv(str(right_path))
     if key not in left.columns or key not in right.columns:
         return {"error": f"Key '{key}' must exist in both CSVs."}
 
     output_path = None
     if output_file:
         output_path = Path(output_file).expanduser().resolve()
-        session = get_session(sid)
-        if session is None:
-            return {"error": f"Session '{sid}' not found."}
+        session = require_session(sid)
         if Path(session["dataset_path"]).expanduser().resolve() != output_path:
             return {"error": "output_file must be the dataset path recorded for this session."}
-        output, error = load_csv(str(output_path))
-        if error:
-            return error
+        output = load_csv(str(output_path))
     else:
         output = None
 

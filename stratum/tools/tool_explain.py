@@ -4,15 +4,14 @@ import json
 
 from ..explainer import call_llm_async
 from ..privacy import redact_context, safe_flag_context
-from ..session import get_resolved_flags, get_run
+from ..session import get_resolved_flags
+from ..common import tool
+from .eval_common import find_run
 
 
+@tool
 async def run_explain(model_id: str, question: str, sid: str | None = None) -> dict:
-    run = get_run(model_id)
-    if not run:
-        return {"error": f"Model '{model_id}' not found. Train a model first."}
-    if sid and sid != run["sid"]:
-        return {"error": f"Model '{model_id}' does not belong to session '{sid}'."}
+    run = find_run(model_id, sid)
     context = redact_context({
         "model": run["model_name"], "task": run["task"], "metrics": run["metrics"],
         "best_params": run["best_params"], "top_features": run["top_features"][:5],

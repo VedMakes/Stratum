@@ -5,18 +5,17 @@ import pandas as pd
 
 from ..audit import infer_task
 from ..columns import parse_times
-from ..common import json_safe, load_csv
+from ..common import json_safe, load_csv, tool
 
 
+@tool
 def run_label_quality(
     file: str,
     target: str,
     time_col: str | None = None,
     min_class_count: int = 5,
 ) -> dict:
-    df, error = load_csv(file, target)
-    if error:
-        return error
+    df = load_csv(file, target)
     y = df[target]
     task = infer_task(y)
     issues = []

@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import shlex
 
-from .columns import has_id_name, load_labeled, unclear_date_order
-from .common import load_csv
+from .columns import has_id_name, labeled_rows, unclear_date_order
+from .common import load_csv, tool
 from .data.profiler import run_profile
 from .learn import render_learn
 from .plain import METRIC_WORDS
@@ -54,14 +54,13 @@ def _command(*parts: str) -> str:
     return shlex.join(["stratum", *parts])
 
 
+@tool
 def run_inspect(file: str, target: str | None = None) -> dict:
     notes = []
     if target is None:
-        df, error = load_csv(file)
+        df = load_csv(file)
     else:
-        df, notes, error = load_labeled(file, target)
-    if error:
-        return error
+        df, notes = labeled_rows(file, target)
     profile = run_profile(file, target=target)
     if "error" in profile:
         return profile

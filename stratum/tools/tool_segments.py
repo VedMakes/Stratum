@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from ..common import json_safe
+from ..common import json_safe, tool
 from ..session import save_artifact
 from .eval_common import load_labeled_frame, load_run_model, predict_scores
 
@@ -33,6 +33,7 @@ def _error_values(task: str, y, predictions) -> np.ndarray:
     return (np.asarray(y) != np.asarray(predictions)).astype(float)
 
 
+@tool
 def run_segments(
     model_id: str,
     file: str,
@@ -41,12 +42,8 @@ def run_segments(
     min_support: int = 20,
     max_categories: int = 12,
 ) -> dict:
-    run, estimator, error = load_run_model(model_id, sid)
-    if error:
-        return error
-    df, X, y, error = load_labeled_frame(file, run, target)
-    if error:
-        return error
+    run, estimator = load_run_model(model_id, sid)
+    df, X, y = load_labeled_frame(file, run, target)
     if min_support < 2:
         return {"error": "min_support must be at least 2"}
 

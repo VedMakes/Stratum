@@ -2,21 +2,18 @@ from __future__ import annotations
 
 
 from ..audit import sounds_post_outcome
-from ..common import json_safe, load_csv
+from ..common import json_safe, load_csv, tool
 from ..data.profiler import category_strength, detect_datetime_columns, profile_target_relationship
 from ..session import create_decision, ensure_session
 
 
+@tool
 def run_leakage_deep(
     file: str, target: str, time_col: str | None = None, sid: str | None = None,
     features: list[str] | None = None, confirmed_features: list[str] | None = None,
 ) -> dict:
-    df, error = load_csv(file, target)
-    if error:
-        return error
-    sid, error = ensure_session(sid, file, target)
-    if error:
-        return error
+    df = load_csv(file, target)
+    sid = ensure_session(sid, file, target)
     if features is not None:
         invalid = sorted(set(features) - (set(df.columns) - {target}))
         if invalid:

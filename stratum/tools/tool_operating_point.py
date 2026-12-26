@@ -5,8 +5,8 @@ import pandas as pd
 from sklearn.base import clone
 from sklearn.model_selection import GroupKFold, StratifiedKFold, TimeSeriesSplit
 
-from ..columns import load_labeled
-from ..common import json_safe
+from ..columns import labeled_rows
+from ..common import Stop, json_safe, tool
 from ..data.splitter import file_sha256, frame_fingerprint
 from ..session import get_artifacts, get_candidate_freeze, save_artifact
 from .eval_common import load_run_model, match_positive_label, operating_point_report, select_positive
@@ -25,22 +25,19 @@ def latest_operating_point(run: dict) -> dict | None:
     return saved[-1]["metadata"]["rule"] if saved else None
 
 
-def _training_rows(run: dict, file: str) -> tuple[pd.DataFrame | None, dict | None]:
+def _training_rows(run: dict, file: str) -> pd.DataFrame:
     split = run.get("split_metadata") or {}
     target = run["target_col"]
     if split.get("split_id"):
-        train_df, _, _, error = _load_saved_split(file, target, run["sid"], split["split_id"])
-        return train_df, error
+        return _load_saved_split(file, target, run["sid"], split["split_id"])[0]
     if not split.get("train_row_fingerprint"):
-        return None, {"error": "This run does not record its training rows; retrain it first."}
-    df, _, error = load_labeled(file, target)
-    if error:
-        return None, error
+        raise Stop("This run does not record its training rows; retrain it first.")
+    df, _ = labeled_rows(file, target)
     # Repeat stratum_train's implicit holdout, then prove it gives the same rows.
     train_df, _ = repeatable_split(df, target, split["parameters"])
     if frame_fingerprint(train_df) != split["train_row_fingerprint"]:
-        return None, {"error": "The file no longer gives this run's training rows; pass the CSV it was trained on."}
-    return train_df, None
+        raise Stop("The file no longer gives this run's training rows; pass the CSV it was trained on.")
+    return train_df
 
 
 def _folds(run: dict, train_df: pd.DataFrame) -> tuple[pd.DataFrame, list, str]:
@@ -86,6 +83,7 @@ def _best_threshold(actual, probability, metric: str, min_precision: float | Non
     return float(ranked[ends[best]])
 
 
+@tool
 def run_operating_point(
     model_id: str, file: str, positive_label=None, metric: str | None = None,
     min_precision: float | None = None, top_k: int | None = None, sid: str | None = None,
@@ -101,9 +99,7 @@ def run_operating_point(
         return {"error": "min_precision must be a number above 0 and up to 1."}
     if top_k is not None and (type(top_k) is not int or top_k < 1):
         return {"error": "top_k must be a positive integer."}
-    run, estimator, error = load_run_model(model_id, sid)
-    if error:
-        return error
+    run, estimator = load_run_model(model_id, sid)
     classes = np.asarray(getattr(estimator, "classes_", [])).tolist()
     if run["task"] != "classification" or len(classes) != 2 or not hasattr(estimator, "predict_proba"):
         return {"error": "An operating point needs a binary classifier with class probabilities."}
@@ -116,9 +112,7 @@ def run_operating_point(
     if get_candidate_freeze(model_id):
         return {"error": "This candidate is frozen, so its operating point can no longer change."}
 
-    train_df, error = _training_rows(run, file)
-    if error:
-        return error
+    train_df = _training_rows(run, file)
     features = list(run["feature_names"])
     try:
         train_df, folds, method = _folds(run, train_df)

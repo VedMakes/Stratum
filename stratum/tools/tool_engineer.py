@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ..common import load_csv
+from ..common import load_csv, tool
 from ..engineer import evaluate_formula
 from ..data.splitter import file_sha256
 from ..explainer import call_llm
@@ -14,15 +14,12 @@ from ..session import ensure_session, get_resolved_flags, get_session_runs, save
 SYSTEM = """You are a tabular feature engineering expert. Return only a JSON array of 3-5 objects with keys name, formula, reasoning, leakage_risk. Formulas may use column names as variables, arithmetic, and np.log1p, np.sqrt, np.abs, np.maximum, np.minimum, or np.clip. Never derive a feature from the target. Reject high leakage risk."""
 
 
+@tool
 def run_engineer(
     file: str, target: str, goal: str, sid: str | None = None, apply: bool = False
 ) -> dict:
-    df, error = load_csv(file, target)
-    if error:
-        return error
-    sid, error = ensure_session(sid, file, target, goal)
-    if error:
-        return error
+    df = load_csv(file, target)
+    sid = ensure_session(sid, file, target, goal)
     safe = sanitise_for_api(df, target)
     runs = get_session_runs(sid)
     prior = runs[-1] if runs else None

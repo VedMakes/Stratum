@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
-from sklearn.metrics import f1_score
+from sklearn.metrics import balanced_accuracy_score, f1_score
 
 from stratum.ml import train
 
@@ -65,7 +65,7 @@ def test_balanced_accuracy_is_used_by_core_cross_validation():
     )
 
     assert result.model._score_spec.name == "balanced_accuracy"
-    assert result.model._score_spec.cv_scorer == "balanced_accuracy"
+    assert result.model._score_spec.metric is balanced_accuracy_score
     assert np.isfinite(result.study.best_value)
     assert 0.1 <= result.best_params["C"] <= 1.0
     assert result.metadata["search_space_source"] == "custom"

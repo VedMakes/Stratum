@@ -8,8 +8,9 @@ import pandas as pd
 from sklearn.metrics import accuracy_score, r2_score
 from sklearn.model_selection import GroupShuffleSplit, ShuffleSplit, StratifiedShuffleSplit
 
-from .columns import load_labeled, parse_times
+from .columns import labeled_rows, parse_times
 from .ml.policy import infer_task
+from .common import tool
 
 MAX_ROWS = 2000  # Enough to show the effect in seconds on a small laptop.
 REPEATS = 5
@@ -195,6 +196,7 @@ def _demo(topic: str) -> dict:
     return {"story": story, **lesson}
 
 
+@tool
 def run_learn(what: str | None = None, target: str | None = None) -> dict:
     if what is None:
         return {"topics": TOPICS}
@@ -210,9 +212,7 @@ def run_learn(what: str | None = None, target: str | None = None) -> dict:
     found = run_inspect(what, target)
     if "error" in found:
         return found
-    df, notes, error = load_labeled(what, target)
-    if error:
-        return error
+    df, notes = labeled_rows(what, target)
     if len(df) > MAX_ROWS:
         notes = [*notes, f"Measured on {MAX_ROWS:,} random rows to keep it quick."]
         df = df.sample(MAX_ROWS, random_state=0).reset_index(drop=True)

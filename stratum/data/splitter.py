@@ -7,8 +7,8 @@ from pathlib import Path
 import pandas as pd
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
-from ..columns import load_labeled, parse_times
-from ..common import json_safe
+from ..columns import labeled_rows, parse_times
+from ..common import json_safe, tool
 from ..session import ensure_session, save_artifact
 from .profiler import detect_datetime_columns
 
@@ -59,6 +59,7 @@ def _warn_on_missing_classes(
     return warnings
 
 
+@tool
 def run_split(
     file: str,
     target: str,
@@ -73,9 +74,7 @@ def run_split(
     test_value: str = "test",
     gap_rows: int = 0,
 ) -> dict:
-    df, warnings, error = load_labeled(file, target)
-    if error:
-        return error
+    df, warnings = labeled_rows(file, target)
     if mode not in SPLIT_MODES:
         return {"error": f"mode must be one of: {', '.join(sorted(SPLIT_MODES))}"}
     if mode != "predefined" and not 0 < test_size < 1:
@@ -85,9 +84,7 @@ def run_split(
     if not isinstance(gap_rows, int) or gap_rows < 0:
         return {"error": "gap_rows must be a non-negative integer"}
 
-    sid, error = ensure_session(sid, file, target)
-    if error:
-        return error
+    sid = ensure_session(sid, file, target)
 
     parameters = {}
     if mode != "predefined":

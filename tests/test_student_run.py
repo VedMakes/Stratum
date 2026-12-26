@@ -14,7 +14,6 @@ from stratum.common import load_csv
 from stratum.data.profiler import profile_target_relationship
 from stratum.learn import TOPICS, run_learn
 from stratum.ml import train
-from stratum.session import get_run
 
 FAST = ["--n-trials", "2", "--timeout", "20"]
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "churn.csv"
@@ -157,7 +156,7 @@ def test_true_false_and_blank_cells_are_read_as_people_mean_them(run, tmp_path):
         "alone": rng.random(200) < .5, "meal": rng.choice(["Lunch", "Dinner"], 200),
         "bill": [" " if i == 3 else str(i % 37 + .5) for i in range(200)], "tip": rng.normal(3, 1, 200).round(2),
     }).to_csv(path, index=False)
-    df, _ = load_csv(str(path))
+    df = load_csv(str(path))
     assert df["bill"].dtype == float and df["bill"].isna().sum() == 1
     strength = {item["column"]: item["abs_statistic"] for item in profile_target_relationship(df, "tip")}
     assert strength["alone"] < .3 and strength["meal"] < .3  # Pure noise must not look related.
@@ -177,8 +176,8 @@ def test_unclear_date_order_is_said(run, tmp_path):
 def test_windows_encoded_file_loads(tmp_path):
     path = tmp_path / "latin.csv"
     path.write_bytes("name,y\nJosé,1\nZoë,0\n".encode("cp1252"))
-    df, error = load_csv(str(path))
-    assert error is None and df["name"][0] == "José"
+    df = load_csv(str(path))
+    assert df["name"][0] == "José"
 
 
 def test_saved_settings_are_the_ones_the_model_used():

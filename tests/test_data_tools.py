@@ -136,10 +136,9 @@ def test_repeated_splits_keep_prior_artifacts_usable(binary_csv):
 
     assert first["train_path"] != second["train_path"]
     assert first["test_path"] != second["test_path"]
-    train_df, test_df, manifest, error = _load_saved_split(
+    train_df, test_df, manifest = _load_saved_split(
         str(binary_csv), "target", first["sid"], first["split_id"]
     )
-    assert error is None
     assert len(train_df) == manifest["train_rows"]
     assert len(test_df) == manifest["test_rows"]
 

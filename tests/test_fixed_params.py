@@ -115,3 +115,20 @@ def test_newer_database_is_refused(tmp_path):
     conn.close()
     with pytest.raises(RuntimeError, match="newer than this release"):
         _connect(path)
+
+
+@pytest.mark.parametrize("metric, classes", [("f1", ["no", "yes"]), ("roc_auc", ["a", "b", "c"])])
+def test_folds_score_with_the_holdout_metric(metric, classes):
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"a": rng.normal(size=90), "b": rng.normal(size=90)})
+    y = pd.Series(np.array(classes)[np.arange(90) % len(classes)])
+    result = train("classification", "logreg", X, y, n_trials=1, crossval=True, metric=metric, metric_direction="maximize")
+    assert 0 <= result.score(X, y) <= 1
+
+
+def test_metric_that_cannot_score_the_labels_stops_before_training(tmp_path, monkeypatch):
+    path = tmp_path / "labels.csv"
+    pd.DataFrame({"a": np.arange(90) % 7, "y": np.array(["no", "yes"])[np.arange(90) % 2]}).to_csv(path, index=False)
+    monkeypatch.setattr(tool_train, "core_train", lambda: pytest.fail("training started"))
+    result = tool_train.run_train(str(path), "y", model="logreg", metric="precision", audit_mode="exploratory")
+    assert result["error_code"] == "metric_unsuitable"

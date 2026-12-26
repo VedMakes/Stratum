@@ -282,6 +282,7 @@ def test_session_paths_are_canonical_at_creation(tmp_path, monkeypatch):
 
 
 def test_session_binding_requires_verified_derived_data(tmp_path):
+    from stratum.common import Stop
     from stratum.session import ensure_session, save_artifact
     from stratum.data.splitter import file_sha256
 
@@ -290,14 +291,20 @@ def test_session_binding_requires_verified_derived_data(tmp_path):
     source.write_text("x,target\n1,0\n")
     derived.write_text("x,extra,target\n1,2,0\n")
     sid = create_session(str(source), "")
-    assert ensure_session(sid, str(source), "target") == (sid, None)
+    assert ensure_session(sid, str(source), "target") == sid
     assert get_session(sid)["target_col"] == "target"
-    assert ensure_session(sid, str(source), "other")[1]["error_code"] == "session_binding_mismatch"
-    assert ensure_session(sid, str(derived), "target")[1]["error_code"] == "session_binding_mismatch"
+    with pytest.raises(Stop) as stopped:
+        ensure_session(sid, str(source), "other")
+    assert stopped.value.reply["error_code"] == "session_binding_mismatch"
+    with pytest.raises(Stop) as stopped:
+        ensure_session(sid, str(derived), "target")
+    assert stopped.value.reply["error_code"] == "session_binding_mismatch"
     save_artifact(sid, "engineered_csv", str(derived), metadata={"sha256": file_sha256(derived)})
-    assert ensure_session(sid, str(derived), "target") == (sid, None)
+    assert ensure_session(sid, str(derived), "target") == sid
     derived.write_text("x,extra,target\n1,99,0\n")
-    assert ensure_session(sid, str(derived), "target")[1]["error_code"] == "session_binding_mismatch"
+    with pytest.raises(Stop) as stopped:
+        ensure_session(sid, str(derived), "target")
+    assert stopped.value.reply["error_code"] == "session_binding_mismatch"
 
 
 def test_assessment_only_authorizes_training_after_successful_finalization():
