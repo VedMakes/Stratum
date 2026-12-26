@@ -47,6 +47,31 @@ jobs:
       - name: Run tests
         run: python -m pytest
 
+  # What a new user gets: a built package and the newest dependencies, away from the source tree.
+  first-time-user:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Build and install the package
+        run: |
+          python -m pip wheel --no-deps --wheel-dir dist .
+          python -m pip install --upgrade --upgrade-strategy eager "$(ls dist/*.whl)[stratum]" pytest
+
+      - name: Run a first session outside the source tree
+        run: |
+          mkdir -p "$RUNNER_TEMP/student/tests"
+          cp tests/conftest.py tests/test_student_run.py "$RUNNER_TEMP/student/tests/"
+          cp -r examples "$RUNNER_TEMP/student/"
+          cd "$RUNNER_TEMP/student" && python -m pytest -q tests
+
   llm-payload-boundary:
     runs-on: ubuntu-latest
     strategy:

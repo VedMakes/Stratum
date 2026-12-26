@@ -111,7 +111,7 @@ class TrainingResult:
         complete = [trial for trial in study.trials if trial.value is not None]
         complete.sort(key=lambda trial: trial.value, reverse=reverse)
         return [
-            {"number": trial.number, "value": float(trial.value), "params": dict(trial.params)}
+            {"number": trial.number, "value": float(trial.value), "params": dict(trial.user_attrs.get("params", trial.params))}
             for trial in complete[:limit]
         ]
 

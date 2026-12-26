@@ -12,7 +12,7 @@ def _split_lines(run: dict) -> list[str]:
     strategy, p = split.get("strategy"), split.get("parameters") or {}
     if strategy == "temporal":
         return [
-            f"times = pd.to_datetime(df[{p['time_col']!r}], errors='coerce')",
+            f"times = parse_times(df[{p['time_col']!r}])",
             "ordered = df.assign(_time=times).sort_values('_time').drop(columns='_time')",
             f"cut = int(len(ordered) * (1 - {p['test_size']!r}))",
             f"return ordered.iloc[:cut - {p.get('gap_rows', 0)!r}], ordered.iloc[cut:]",
@@ -49,7 +49,7 @@ def _script(run: dict) -> str:
             "# The run fitted its training rows in time order.",
             f"times = train_rows[{column!r}]",
             "if not pd.api.types.is_numeric_dtype(times):",
-            "    times = pd.to_datetime(times, utc=True)",
+            "    times = parse_times(times)",
             "train_rows = train_rows.iloc[times.argsort(kind='stable')]",
         ]
     split_code = "\n".join("    " + line for line in _split_lines(run))
@@ -64,6 +64,7 @@ import hashlib
 import joblib
 import numpy as np
 import pandas as pd
+from stratum.columns import load_labeled, parse_times
 from stratum.ml import train
 
 TARGET = {run["target_col"]!r}
@@ -93,7 +94,10 @@ def main(csv_path, output_path):
         same_data = hashlib.sha256(source.read()).hexdigest() == SOURCE_SHA256
     if not same_data:
         print("Note: this is not the CSV the run used, so its scores and rule may not carry over.")
-    df = pd.read_csv(csv_path, sep=None, engine="python")
+    df, warnings, error = load_labeled(csv_path, TARGET)
+    if error:
+        raise SystemExit(error["error"])
+    print(*warnings, sep="\\n", end="\\n" if warnings else "")
     train_rows, test_rows = split_rows(df)
 {order_code}    result = train(
         {run["task"]!r}, {run["model_name"]!r}, train_rows[FEATURES], train_rows[TARGET],
@@ -119,7 +123,7 @@ if __name__ == "__main__":
 def run_export(model_id: str, output_path: str | None = None, sid: str | None = None) -> dict:
     run = get_run(model_id)
     if not run:
-        return {"error": f"Model '{model_id}' not found. Run stratum_train first."}
+        return {"error": f"Model '{model_id}' not found. Train a model first."}
     if sid and sid != run["sid"]:
         return {"error": f"Model '{model_id}' does not belong to session '{sid}'."}
     blockers = get_workflow_blockers(run["sid"])

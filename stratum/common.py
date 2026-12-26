@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import difflib
 import io
 import json
 import os
@@ -27,22 +28,35 @@ def _detect_csv_delimiter(sample: str) -> str:
         raise
 
 
+def _read_text_table(path: Path, **encoding) -> pd.DataFrame:
+    with path.open("r", newline="", encoding=encoding["encoding"], errors=encoding["encoding_errors"]) as source:
+        delimiter = _detect_csv_delimiter(source.read(65536))
+    return pd.read_csv(path, sep=delimiter, **encoding)
+
+
 def load_csv(file: str, target: str | None = None) -> tuple[pd.DataFrame | None, dict | None]:
     path = Path(file).expanduser()
     if not path.is_file():
         return None, {"error": f"File not found: {path}"}
+    with path.open("rb") as source:
+        signature = source.read(4)
+    if path.suffix.lower() in {".xlsx", ".xls", ".xlsm", ".ods"} or signature in {b"PK\x03\x04", b"\xd0\xcf\x11\xe0"}:
+        return None, {"error": f"'{path}' is a spreadsheet, not a CSV. Open it and save the sheet as CSV first."}
     try:
-        with path.open("r", encoding="utf-8-sig", newline="") as source:
-            sample = source.read(65536)
-        delimiter = _detect_csv_delimiter(sample)
-        df = pd.read_csv(path, sep=delimiter)
+        try:
+            df = _read_text_table(path, encoding="utf-8-sig", encoding_errors="strict")
+        except UnicodeDecodeError:  # Older Excel exports use the Windows encoding.
+            df = _read_text_table(path, encoding="cp1252", encoding_errors="replace")
     except csv.Error as exc:
         return None, {"error": f"Unable to infer CSV delimiter for '{path}': {exc}"}
     except Exception as exc:
         return None, {"error": f"Unable to read CSV '{path}': {exc}"}
     if target is not None and target not in df.columns:
+        names = {str(name).lower(): str(name) for name in df.columns}
+        close = difflib.get_close_matches(target.lower(), names, n=1)
+        hint = f"Did you mean '{names[close[0]]}'? " if close else ""
         return None, {
-            "error": f"Column '{target}' not found. Available columns: {list(df.columns)}"
+            "error": f"Column '{target}' not found. {hint}Available columns: {list(df.columns)}"
         }
     if df.empty:
         return None, {"error": f"CSV file is empty: {path}"}

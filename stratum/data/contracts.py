@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import math
-import warnings
 
 import pandas as pd
 
+from ..columns import is_datetime_column, parse_times
 from ..privacy import PII_RE
 
 
@@ -12,23 +12,7 @@ MAX_CATEGORIES = 50
 
 
 def detect_datetime_columns(df: pd.DataFrame) -> list[str]:
-    columns = []
-    for col in df.select_dtypes(include=["object", "string"]).columns:
-        sample = df[col].dropna().head(50)
-        if sample.empty:
-            continue
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            parsed = pd.to_datetime(sample, errors="coerce")
-        # Bare month or weekday names parse, but have no year to order them by.
-        parsed = parsed.where(sample.astype(str).str.contains(r"\d"))
-        if parsed.notna().mean() >= .8:
-            columns.append(str(col))
-    columns.extend(
-        str(col) for col in df.columns
-        if pd.api.types.is_datetime64_any_dtype(df[col])
-    )
-    return columns
+    return [str(col) for col in df.columns if is_datetime_column(df[col])]
 
 
 def build_data_contract(
@@ -138,7 +122,7 @@ def compare_to_contract(
             ))
 
         if spec.get("is_datetime"):
-            parsed = pd.to_datetime(series.dropna().head(100), errors="coerce")
+            parsed = parse_times(series.dropna().head(100))
             parse_rate = float(parsed.notna().mean()) if len(parsed) else 1.0
             if parse_rate < .8:
                 issues.append(_issue(

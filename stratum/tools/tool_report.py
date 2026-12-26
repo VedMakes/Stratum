@@ -3,8 +3,9 @@ from __future__ import annotations
 from ..common import json_safe
 from ..claims import build_claim_register
 from ..session import (
-    get_artifacts, get_decisions, get_experiment_specs, get_flags, get_journal,
+    get_artifacts, get_decisions, get_experiment_specs, get_flags, get_journal, get_run,
 )
+from ..plain import training_summary
 from .tool_status import session_status, shareable_metadata
 
 
@@ -51,15 +52,15 @@ def run_report(sid: str | None = None, file: str | None = None) -> dict:
     ]
     recommended_next_actions = []
     if "validation" not in latest and status.get("best_model"):
-        recommended_next_actions.append("Run stratum_validate on a labeled holdout or recent production sample.")
+        recommended_next_actions.append("Check the best model on labeled rows it has not seen (stratum_validate).")
     if "segment_analysis" not in latest and status.get("best_model"):
-        recommended_next_actions.append("Run stratum_segments to find where the model fails.")
+        recommended_next_actions.append("Find the kinds of rows where it does worst (stratum_segments).")
     if "group_evaluation" not in latest and status.get("best_model"):
-        recommended_next_actions.append("Run stratum_group_evaluation for a support-aware comparison across a chosen subgroup column.")
+        recommended_next_actions.append("Compare its scores across groups that matter to you (stratum_group_evaluation).")
     if "stability" not in latest and status.get("best_model"):
-        recommended_next_actions.append("Run stratum_stability to estimate fold-to-fold metric variance.")
+        recommended_next_actions.append("See how much the score moves when the data is split differently (stratum_stability).")
     if "schema_check" not in latest and status.get("best_model"):
-        recommended_next_actions.append("Run stratum_schema_check before scoring new prediction data.")
+        recommended_next_actions.append("Check new files have the same columns before scoring them (stratum_schema_check).")
     if status.get("best_model") and "export_script" not in latest:
         recommended_next_actions.append("Export the best model when you are ready to operationalize it.")
 
@@ -104,5 +105,6 @@ def run_report(sid: str | None = None, file: str | None = None) -> dict:
         "source_freshness": status.get("source_freshness", {}),
         "recommended_next_actions": recommended_next_actions,
     }
+    report["summary"] = training_summary(get_run(status["best_model"])) if status["best_model"] else None
     report["claim_register"] = build_claim_register(report)
     return json_safe(report)

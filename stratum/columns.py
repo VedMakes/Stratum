@@ -1,0 +1,107 @@
+"""The one place that decides what a CSV column means: a date, an ID, free text, or a usable target."""
+from __future__ import annotations
+
+import re
+import warnings
+
+import pandas as pd
+
+from .common import load_csv
+
+ID_PATTERN = re.compile(r"(^id$|_id$|uuid|(^|_)key$|(^|_)index$|(^|_)idx$|no\.?$)", re.I)
+
+
+def parse_times(values: pd.Series) -> pd.Series:
+    """Read dates in whichever order (ISO, month first, day first) fits the whole column; failures become NaT.
+
+    shortcut: if no day is above 12 the order cannot be known and month first is assumed,
+    until users can state the format.
+    """
+    text = not (pd.api.types.is_numeric_dtype(values) or pd.api.types.is_datetime64_any_dtype(values))
+    best = None
+    for options in ({}, {"format": "ISO8601"}, {"dayfirst": True}) if text else ({},):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            parsed = pd.to_datetime(values, errors="coerce", utc=True, **options)
+        if best is None or parsed.notna().sum() > best.notna().sum():
+            best = parsed
+        if best.notna().sum() == values.notna().sum():
+            break
+    return best.dt.tz_convert(None)
+
+
+def is_datetime_column(values: pd.Series) -> bool:
+    if pd.api.types.is_datetime64_any_dtype(values):
+        return True
+    if pd.api.types.is_numeric_dtype(values):
+        return False
+    known = values.dropna()
+    sample = known.sample(min(len(known), 200), random_state=0)
+    # Bare month or weekday names parse, but have no year to order them by.
+    return len(sample) > 0 and float((
+        parse_times(sample).notna() & sample.astype(str).str.contains(r"\d")
+    ).mean()) >= .8
+
+
+def _mostly_distinct_text(values: pd.Series) -> bool:
+    if pd.api.types.is_numeric_dtype(values) or pd.api.types.is_datetime64_any_dtype(values):
+        return False
+    known = values.dropna()
+    if known.nunique() <= 20 or known.nunique() <= .5 * len(known):
+        return False
+    # Numbers stored as text (blank cells, stray symbols) are measurements, not labels.
+    return bool(pd.to_numeric(known, errors="coerce").notna().mean() < .8) and not is_datetime_column(values)
+
+
+def _is_row_counter(values: pd.Series) -> bool:
+    if len(values) <= 20 or not pd.api.types.is_integer_dtype(values):
+        return False
+    # A few gaps are allowed: rows removed from the file leave them.
+    steps = values.diff().dropna()
+    return bool((steps > 0).all() and (steps == 1).mean() > .9)
+
+
+def id_evidence(name: str, values: pd.Series) -> tuple[float, str] | None:
+    """(confidence, reason) when a column identifies rows instead of describing them."""
+    unique_ratio = values.nunique(dropna=True) / max(len(values), 1)
+    if _is_row_counter(values):
+        return 1.0, "It counts up row by row, like a row number."
+    if _mostly_distinct_text(values):
+        known = values.dropna()
+        return .95, f"Text with {known.nunique():,} different values in {len(known):,} filled rows."
+    if ID_PATTERN.search(str(name)):
+        return min(1.0, .7 + .3 * unique_ratio), f"ID-like name with {unique_ratio:.1%} unique values."
+    return None
+
+
+def target_problem(name: str, values: pd.Series) -> str | None:
+    """Why this column cannot be predicted, or None."""
+    known = values.dropna()
+    if known.empty:
+        return f"Target column '{name}' is empty."
+    if known.nunique() < 2:
+        return f"Target column '{name}' has the same value on every row, so there is nothing to predict."
+    if _mostly_distinct_text(values) or (ID_PATTERN.search(str(name)) and _is_row_counter(values)):
+        return (
+            f"Target column '{name}' has a different value on almost every row, like a name or an ID, "
+            "so it cannot be predicted. Choose the column that holds the outcome."
+        )
+    return None
+
+
+def load_labeled(file: str, target: str) -> tuple[pd.DataFrame | None, list[str], dict | None]:
+    """Load a CSV for learning or scoring against `target`: (rows with a target, warnings, error)."""
+    df, error = load_csv(file, target)
+    if error:
+        return None, [], error
+    problem = target_problem(target, df[target])
+    if problem:
+        return None, [], {"error": problem}
+    missing = int(df[target].isna().sum())
+    if not missing:
+        return df, [], None
+    df = df[df[target].notna()].reset_index(drop=True)
+    values = df[target]
+    if pd.api.types.is_float_dtype(values) and (values % 1 == 0).all():
+        df[target] = values.astype("int64")  # Empty cells had turned whole numbers into decimals.
+    return df, [f"Left out {missing:,} row(s) with an empty '{target}'."], None

@@ -14,12 +14,11 @@ def _parser() -> argparse.ArgumentParser:
         prog="stratum",
         description="Profile, audit, split, train, validate, report, and inspect local ML workflows.",
     )
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command")
 
     inspect = commands.add_parser("inspect", help="Start here: the main risk in a CSV and the next command to run.")
     inspect.add_argument("file")
     inspect.add_argument("--target", help="Column to predict.")
-    _add_json_flag(inspect)
 
     profile = commands.add_parser("profile", help="Profile a local CSV and save its data contract.")
     profile.add_argument("file")
@@ -57,25 +56,28 @@ def _parser() -> argparse.ArgumentParser:
 
     train = commands.add_parser("train", help="Train a model and persist its run/provenance.")
     train.add_argument("file")
-    train.add_argument("--target", required=True)
-    train.add_argument("--model", default="auto")
-    train.add_argument("--task", default="auto", choices=["auto", "classification", "regression"])
+    train.add_argument("--target", required=True, help="Column to predict.")
+    train.add_argument("--model", default="auto", help="For example random_forest; auto picks one that fits the data.")
+    train.add_argument("--task", default="auto", choices=["auto", "classification", "regression"],
+                       help="Predict a category or a number; auto decides from the target.")
     train.add_argument("--sid")
     design = train.add_mutually_exclusive_group()
     design.add_argument("--split-id")
     design.add_argument("--time-col", help="Test on the latest rows by this column.")
     design.add_argument("--group-col", help="Keep rows sharing this value on one side of the split.")
-    train.add_argument("--metric")
-    train.add_argument("--metric-direction")
-    train.add_argument("--exclude-feature", action="append", dest="exclude_features")
+    train.add_argument("--metric", help="Score to optimise, for example balanced_accuracy or r2.")
+    train.add_argument("--metric-direction", help="Only for custom metrics: maximize or minimize.")
+    train.add_argument(
+        "--exclude-feature", action="append", dest="exclude_features",
+        help="Leave out a column. Repeat it, or separate names with commas.",
+    )
     train.add_argument(
         "--keep-feature", action="append", dest="keep_features",
         help="Use a flagged column after checking it is known before the outcome.",
     )
-    _add_json_flag(train)
     train.add_argument("--audit-mode", choices=["required", "exploratory"], default="required")
-    train.add_argument("--n-trials", type=int)
-    train.add_argument("--timeout", type=int)
+    train.add_argument("--n-trials", type=int, help="How many settings to try.")
+    train.add_argument("--timeout", type=int, help="Most seconds to spend trying settings.")
     train.add_argument("--search-space", help="JSON object of model parameter ranges")
     train.add_argument("--search-space-mode", choices=["replace", "extend"], default="replace")
     train.add_argument("--params", help="JSON object of fixed model parameters; alone, fits without tuning")
@@ -131,11 +133,23 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser(
         "skill", help="Print the path to Stratum's bundled agent workflow skill."
     )
+    for command in commands.choices.values():
+        command.add_argument("--json", action="store_true", help="Print JSON; the default when output is piped.")
     return parser
 
 
-def _add_json_flag(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--json", action="store_true", help="Print JSON; the default when output is piped.")
+def _column_names(file: str, names: list[str] | None) -> list[str] | None:
+    """Allow `--exclude-feature a,b` as well as repeating the flag."""
+    if not names or not any("," in name for name in names):
+        return names
+    from .common import load_csv
+
+    df, _ = load_csv(file)
+    columns = set() if df is None else set(df.columns)
+    return [
+        part for name in names
+        for part in ([name] if name in columns else [item.strip() for item in name.split(",") if item.strip()])
+    ]
 
 
 def _add_drift_thresholds(parser: argparse.ArgumentParser) -> None:
@@ -197,6 +211,8 @@ def _execute(args: argparse.Namespace) -> dict:
 
         from .first_look import keep_features, session_for
 
+        args.exclude_features = _column_names(args.file, args.exclude_features)
+        args.keep_features = _column_names(args.file, args.keep_features)
         sid, split_id = args.sid or session_for(args.file, args.target), args.split_id
         if args.keep_features:
             error = keep_features(sid, args.keep_features)
@@ -261,6 +277,12 @@ def _execute(args: argparse.Namespace) -> dict:
     if args.command == "report":
         from .tools.tool_report import run_report
 
+        if not args.sid and not args.file:
+            from .session import latest_session_id
+
+            args.sid = latest_session_id()
+            if not args.sid:
+                return {"error": "Nothing to report yet. Start with: stratum inspect YOUR_DATA.csv"}
         return run_report(sid=args.sid, file=args.file)
     if args.command == "sessions":
         from .tools.tool_status import run_sessions
@@ -278,7 +300,17 @@ def _execute(args: argparse.Namespace) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    argv = sys.argv[1:] if argv is None else list(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        parser.print_help()
+        print("\nStart here:\n  stratum inspect YOUR_DATA.csv")
+        return 0
+    args.argv = argv
+    readable = not args.json and sys.stdout.isatty()
+    if args.command == "train" and readable:
+        print("Training... this can take a few minutes.", file=sys.stderr)
     try:
         with trace_operation(f"cli.{args.command}", vars(args)) as trace:
             result = _execute(args)
@@ -293,22 +325,24 @@ def main(argv: list[str] | None = None) -> int:
         if args.output:
             path = Path(args.output).expanduser()
             if path.exists():
-                print(json.dumps({"error": f"Refusing to overwrite existing file: {path}"}))
+                message = f"{path} already exists. Choose another --output name."
+                print(f"Stopped: {message}" if readable else json.dumps({"error": message}))
                 return 1
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(output, encoding="utf-8")
-            print(json.dumps({"output_path": str(path)}))
+            print(f"Wrote {path}. Open it in a browser." if readable else json.dumps({"output_path": str(path)}))
         else:
             sys.stdout.write(output)
         return 0
-    if args.command in {"inspect", "train"} and not args.json and sys.stdout.isatty():
-        from .first_look import render_error, render_inspect, render_train
+    if readable:
+        from .first_look import RENDERERS, render_error
 
         if "error" in result:
             print(render_error(result))
-        else:
-            print(render_inspect(result) if args.command == "inspect" else render_train(result, args.target))
-        return 1 if "error" in result else 0
+            return 1
+        if args.command in RENDERERS:
+            print(RENDERERS[args.command](result, args))
+            return 0
     print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
     return 1 if "error" in result else 0
 

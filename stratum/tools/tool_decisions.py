@@ -20,6 +20,7 @@ from ..session import (
     resolve_decision,
     resolve_flag,
 )
+from .tool_audit import saved_audits
 
 
 def _resolve_sid(sid: str | None = None, file: str | None = None) -> tuple[str | None, dict | None]:
@@ -203,9 +204,7 @@ def _workflow_step(session: dict, runs: list[dict]) -> tuple[str, str, dict | No
             "continue", "A trained model is available; validate it on separate labelled data.",
             _next_call("validate", {"model_id": runs[-1]["model_id"], "sid": sid}, ["file"]), [],
         )
-    if not any(
-        (item["metadata"] or {}).get("source_sha256") == fingerprint for item in get_artifacts(sid, kind="audit")
-    ):
+    if not saved_audits(sid, data["file"], target):
         return "continue", "The dataset has not been audited.", _next_call("audit", {**data, "target": target}), []
     if not split_id:
         return "continue", "No saved split exists for the current dataset.", split_call, []

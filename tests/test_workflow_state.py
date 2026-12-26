@@ -97,4 +97,4 @@ def test_severe_imbalance_needs_an_explicit_metric_and_implicit_split_is_reporte
     accepted = run_train(
         str(path), "target", sid=refused["sid"], model="logistic_regression", n_trials=1, metric="accuracy",
     )
-    assert any("No split_id was given" in item for item in accepted["evaluation"]["warnings"])
+    assert any("No split was chosen" in item for item in accepted["evaluation"]["warnings"])

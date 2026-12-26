@@ -21,7 +21,7 @@ from sklearn.metrics import (
     roc_auc_score,
 )
 
-from ..common import load_csv
+from ..columns import load_labeled
 from ..provenance import verify_run_artifact
 from ..session import get_run
 
@@ -29,7 +29,7 @@ from ..session import get_run
 def load_run_model(model_id: str, sid: str | None = None) -> tuple[dict | None, Any | None, dict | None]:
     run = get_run(model_id)
     if not run:
-        return None, None, {"error": f"Model '{model_id}' not found. Run stratum_train first."}
+        return None, None, {"error": f"Model '{model_id}' not found. Train a model first."}
     if sid and sid != run["sid"]:
         return None, None, {"error": f"Model '{model_id}' does not belong to session '{sid}'."}
     if not run.get("artifact_path"):
@@ -48,7 +48,7 @@ def load_labeled_frame(file: str, run: dict, target: str | None = None) -> tuple
     target = target or run.get("target_col")
     if not target:
         return None, None, None, {"error": "Target column is required because the run does not record one."}
-    df, error = load_csv(file, target)
+    df, _, error = load_labeled(file, target)
     if error:
         return None, None, None, error
     features = list(run.get("feature_names") or [])

@@ -1,3 +1,4 @@
+import asyncio
 import importlib.util
 import json
 import shlex
@@ -9,7 +10,10 @@ import pandas as pd
 import pytest
 
 from stratum.cli import main
+from stratum.data.splitter import run_split
+from stratum.mcp_server import dispatch_tool
 from stratum.session import get_run, save_artifact
+from stratum.tools.tool_profile import run_profile
 
 
 @pytest.fixture
@@ -74,11 +78,46 @@ def test_repeated_id_suggests_a_group_split(cli, tmp_path):
     assert "--group-col patient_id" in result["next_command"]
 
 
-@pytest.mark.parametrize("design", [[], ["--time-col", "ordered"], ["--group-col", "shop"]])
+def _plan_time_validation(path):
+    """An agent's design: a predefined later test set, and tuning folds that follow time."""
+    rows = pd.read_csv(path)
+    sid = run_profile(str(path), target="late")["sid"]
+    split = run_split(str(path), "late", mode="predefined", split_col="part", sid=sid)
+    plan = asyncio.run(dispatch_tool("stratum_assurance_plan", {"file": str(path), "sid": sid, "spec": {
+        "experiment_id": "exp", "version": 1, "objective": "Predict late orders", "task": "classification",
+        "target_column": "late", "row_unit": "one row per order", "prediction_time": "ordered",
+        "feature_availability": {name: {"state": "confirmed"} for name in rows.columns.drop(["late", "part"])},
+        "split_policy": {"strategy": "predefined", "split_col": "part"},
+        "validation_plan": {"strategy": "time_series", "time_column": "ordered", "n_splits": 3, "rationale": "Time"},
+        "primary_metric": "accuracy", "metric_direction": "maximize",
+    }}))
+    assert "error" not in plan, plan
+    ready = asyncio.run(dispatch_tool("stratum_assurance_assess", {
+        "file": str(path), "sid": sid, "split_id": split["split_id"],
+    }))
+    assert ready["assessment_status"] == "ready_for_training", ready
+    return ["--sid", sid, "--split-id", split["split_id"]]
+
+
+@pytest.mark.parametrize("design", [
+    [], ["--time-col", "ordered"], ["--group-col", "shop"], "predefined", "time validation",
+])
 def test_exported_script_reproduces_the_model_and_rule(cli, orders, tmp_path, capsys, design):
+    rows = pd.read_csv(orders)
+    rows["part"] = np.where(pd.to_datetime(rows["ordered"]) < "2024-04-05", "train", "test")
+    rows.to_csv(orders, index=False)
+    if design == "predefined":
+        split = run_split(str(orders), "late", mode="predefined", split_col="part")
+        design = ["--sid", split["sid"], "--split-id", split["split_id"]]
+    elif design == "time validation":
+        rows.drop(columns="refund_paid").to_csv(orders, index=False)  # Its leak would block this design.
+        design = _plan_time_validation(orders)
+    # A predefined split's own column is never a feature, so it cannot be excluded again.
+    left_out = ",".join(name for name in ("refund_paid", "ordered", "part") if name in pd.read_csv(orders, nrows=0) and not (
+        name == "part" and "--split-id" in design))
     code, run = cli(
         "train", orders, "--target", "late", *design, "--model", "random_forest",
-        "--params", '{"n_estimators": 20}', "--exclude-feature", "refund_paid", "--exclude-feature", "ordered",
+        "--params", '{"n_estimators": 20}', "--exclude-feature", left_out,
     )
     assert code == 0, run
     rule = {"positive_label": 1, "threshold": .6, "top_k": None}

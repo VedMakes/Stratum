@@ -21,14 +21,14 @@ class TrainingPolicy:
 
 def infer_task(target) -> str:
     series = target if isinstance(target, pd.Series) else pd.Series(target)
-    unique = series.nunique(dropna=True)
-    if unique <= 20 and (
-        pd.api.types.is_integer_dtype(series)
-        or pd.api.types.is_bool_dtype(series)
-        or not pd.api.types.is_numeric_dtype(series)
-    ):
+    known = series.dropna()
+    if not pd.api.types.is_numeric_dtype(series) or known.nunique() == 2:
         return "classification"
-    return "regression"
+    # Empty cells turn whole numbers into decimals; that must not change the task.
+    whole = pd.api.types.is_integer_dtype(series) or pd.api.types.is_bool_dtype(series) or (
+        len(known) < len(series) and bool((known % 1 == 0).all())
+    )
+    return "classification" if whole and known.nunique() <= 20 else "regression"
 
 
 def select_auto_model(task: str, rows: int) -> str:

@@ -27,29 +27,25 @@ class LogRegModel(BaseModel):
                 "tol": Real(1e-4, 1e-2),
             }
         else:
+            # scikit-learn 1.10 renamed the regularization setting: alpha = 1 / C.
+            strength = (
+                {"alpha": Real(1e-2, 1e4, prior='log-uniform')} if "alpha" in self._parameter_names()
+                else {"C": Real(1e-4, 1e2, prior='log-uniform')}
+            )
             self.param_search_space = {
-                "C": Real(1e-4, 1e2, prior='log-uniform'),  # Inverse of regularization strength
-                "penalty": Categorical(['l2','l1', None]),  # Regularization type
-                "solver": Categorical(['lbfgs', 'liblinear', 'saga']),  # Optimization algorithm
+                **strength,
+                "l1_ratio": Categorical([0.0, 1.0]),  # 0 is L2, 1 is L1 (drops weak features)
                 "max_iter": Integer(100, 1000),  # Maximum number of iterations
                 "tol": Real(1e-4, 1e-2),  # Tolerance for stopping criteria
             }
 
 
-    def _init_model(self, params, use_cuda=False):
-        params = dict(params)
+    def _resolve_params(self, params):
+        params = super()._resolve_params(params)
+        if params.get("l1_ratio") and "solver" not in params:
+            params["solver"] = "saga"  # The only solver for every L1 mix and any number of classes.
+        return params
 
-        if params.get("penalty") == "l1" and params.get("solver") not in ("liblinear", "saga"):
-            params["solver"] = "saga"
-        if params.get("penalty") is None and params.get("solver") == "liblinear":
-            params["solver"] = "lbfgs"
-        if params.get("penalty") is None:
-            params.pop("C", None)
-
-        return super()._init_model(params, use_cuda=use_cuda)
-        
-    
-    
     def explain_model(self):
         if self._best_model is None:
             raise RuntimeError("No best model found. Run optimization first.")

@@ -12,12 +12,14 @@ class LightGBMModel(BaseModel):
                 random_state=42,
                 device='gpu' if self._enable_CUDA else 'cpu',
                 verbosity=-1,
+                n_jobs=self.n_jobs,
             )
         elif mode == "Classifier":
             self._model = LGBMClassifier(
                 random_state=42,
                 device='gpu' if self._enable_CUDA else 'cpu',
                 verbosity=-1,
+                n_jobs=self.n_jobs,
             )
         else:
             raise ValueError(f"Unsupported mode: {mode}")
@@ -69,7 +71,7 @@ class LightGBMModel(BaseModel):
         if boosting_type == "goss":
             params["subsample"] = 1.0
             params["subsample_freq"] = 0
-        return self._sanitize_params(params)
+        return params
     
     
     

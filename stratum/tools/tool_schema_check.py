@@ -26,7 +26,7 @@ def run_schema_check(
 ) -> dict:
     run = get_run(model_id) if model_id else None
     if model_id and not run:
-        return {"error": f"Model '{model_id}' not found. Run stratum_train first."}
+        return {"error": f"Model '{model_id}' not found. Train a model first."}
     if sid and run and sid != run["sid"]:
         return {"error": f"Model '{model_id}' does not belong to session '{sid}'."}
 

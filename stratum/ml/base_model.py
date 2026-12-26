@@ -8,6 +8,7 @@ import warnings
 
 import numpy as np
 from sklearn.base import BaseEstimator, TransformerMixin, clone, is_classifier
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.metrics import (
     accuracy_score,
     average_precision_score,
@@ -374,7 +375,7 @@ class BaseModel(ABC):
             )
             X_train, y_train = self._prepare_training_data(X_train_raw, y_train_raw)
 
-        from optuna import create_study
+        from optuna import create_study, logging as optuna_logging
         from optuna.pruners import MedianPruner
         from optuna.samplers import TPESampler
 
@@ -383,8 +384,16 @@ class BaseModel(ABC):
             # Only defined for two classes; CatBoost rejects it otherwise.
             self.param_search_space.pop("scale_pos_weight", None)
 
+        if self._enable_CUDA:
+            # cuML estimators accept fewer settings; do not search the ones they lack.
+            supported = self._parameter_names()
+            self.param_search_space = {
+                name: space for name, space in self.param_search_space.items() if name in supported
+            }
+
         def objective(trial):
-            params = self._sample_params(trial)
+            params = self._resolve_params(self._sample_params(trial))
+            trial.set_user_attr("params", params)
 
             if self.opt_crossval:
                 if self._enable_CUDA:
@@ -411,16 +420,19 @@ class BaseModel(ABC):
                 "pruner": MedianPruner(),
             }
         )
+        if not self.verbose:
+            optuna_logging.set_verbosity(optuna_logging.WARNING)
         study = create_study(**study_kwargs)
-        study.optimize(objective, n_trials=n_trials, timeout=timeout, show_progress_bar=self.verbose > 0)
+        with warnings.catch_warnings():
+            # Trials that stop early only score worse; the final fit still warns.
+            warnings.simplefilter("ignore", ConvergenceWarning)
+            study.optimize(objective, n_trials=n_trials, timeout=timeout, show_progress_bar=self.verbose > 0)
 
         self._study = study
-        # Refit with the constants every trial used, not only the sampled values.
-        constants = {
-            name: value for name, value in self._sanitize_params(self.param_search_space).items()
-            if name in self.param_search_space
+        # Record what the best trial's model was given, which can differ from what was sampled.
+        self._best_params = {
+            name: value for name, value in study.best_trial.user_attrs["params"].items() if name != "random_state"
         }
-        self._best_params = {**constants, **study.best_params}
         self._best_model = self._build_model(self._best_params, use_cuda=self._enable_CUDA)
         self.train_X, self.train_y = self._prepare_training_data(X, y)
 
@@ -442,7 +454,12 @@ class BaseModel(ABC):
         if self.train_X is None or self.train_y is None:
             raise RuntimeError("Training data is missing. Call optimize(X, y) or fit(X, y).")
 
-        fit_params = params or self._best_params or {}
+        if params:
+            self._best_params = {
+                name: value for name, value in self._resolve_params(params).items()
+                if name != "random_state" or name in params
+            }
+        fit_params = self._best_params or {}
         self._best_model = self._build_model(fit_params, use_cuda=self._enable_CUDA)
         self._best_model.fit(self.train_X, self.train_y)
         return self
@@ -764,7 +781,7 @@ class BaseModel(ABC):
                 params[name] = trial.suggest_categorical(name, list(space.categories))
             else:
                 params[name] = space
-        return self._sanitize_params(params)
+        return params
 
     def _parameter_names(self):
         if not hasattr(self._model, "get_params"):
@@ -781,11 +798,13 @@ class BaseModel(ABC):
             names |= set(self.param_search_space or {})
         return names
 
-    def _sanitize_params(self, params):
+    def _resolve_params(self, params):
+        """The settings the estimator is given for `params`; models adjust combinations they cannot run."""
         valid_params = self._parameter_names()
-        if not valid_params:
-            return {}
-        clean = {key: value for key, value in params.items() if key in valid_params}
+        clean = dict(params)
+        unknown = sorted(set(clean) - valid_params - {"device", "task_type"})
+        if unknown:
+            raise ValueError(f"{type(self._model).__name__} does not support parameter(s): {unknown}.")
 
         if "random_state" in valid_params and "random_state" not in clean:
             clean["random_state"] = 42
@@ -800,7 +819,7 @@ class BaseModel(ABC):
             model = clone(self._model)
         except Exception:
             model = copy.deepcopy(self._model)
-        clean_params = self._sanitize_params(params)
+        clean_params = self._resolve_params(params)
         if clean_params and hasattr(model, "set_params"):
             model.set_params(**clean_params)
         return model
@@ -839,6 +858,11 @@ class BaseModel(ABC):
 
     def _cpu_cross_val_score(self, X, y, params, cv_splits):
         model = self._build_model(params, use_cuda=False)
+        # The folds already run in parallel, so each model gets one thread.
+        model.set_params(**{
+            name: 1 for name, value in model.get_params().items()
+            if name in {"model__n_jobs", "model__thread_count"} and value is not None
+        })
         if hasattr(cv_splits, "split"):
             cv_strategy = cv_splits
         elif self._mode == "Classifier":
@@ -913,8 +937,9 @@ class BaseModel(ABC):
         if imbalance_ratio >= 0.15:
             return False
 
-        warnings.warn("Detected imbalanced classification data.", UserWarning)
-        print(f"Minority class is {imbalance_ratio * 100:.1f}% of samples.")
+        warnings.warn(
+            f"Imbalanced classes: the smallest is {imbalance_ratio * 100:.1f}% of samples.", UserWarning
+        )
         answer = input("Apply SMOTE? (yes/no): ").strip().lower()
         self._use_smote = answer in {"yes", "y"}
         return self._use_smote
@@ -936,7 +961,7 @@ class BaseModel(ABC):
         classes = getattr(self._best_model, "classes_", np.unique(y_test_metric))
         classes = self._as_metric_array(classes)
         per_class = precision_recall_fscore_support(
-            y_test_metric, y_pred_metric, labels=classes, zero_division=0
+            y_test_metric, y_pred_metric, labels=classes, average=None, zero_division=0
         )
         metrics = {
             "accuracy": float(accuracy_score(y_test_metric, y_pred_metric)),

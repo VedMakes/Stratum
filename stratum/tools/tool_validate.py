@@ -42,7 +42,7 @@ def run_validate(
     if purpose == "final":
         frozen = get_candidate_freeze(model_id)
         if not frozen:
-            return {"error": "Final evaluation requires stratum_freeze_candidate first."}
+            return {"error": "Final evaluation needs a frozen candidate first (stratum_freeze_candidate)."}
         artifact_sha256 = (run.get("provenance") or {}).get("artifact", {}).get("sha256")
         candidate_fingerprint = _candidate_fingerprint(
             run, artifact_sha256 or "", frozen.get("operating_point")

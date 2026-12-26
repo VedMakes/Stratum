@@ -64,8 +64,10 @@ def run_leakage_deep(
                 "recommendation": "drop_or_investigate_lineage",
             })
 
+    datetime_cols = detect_datetime_columns(df)
     for col in df.select_dtypes(exclude=["number", "bool"]).columns:
-        if col == target:
+        # One row per date always "matches" the target; dates get their own question below.
+        if col == target or str(col) in datetime_cols:
             continue
         n_unique = df[col].nunique(dropna=True)
         if 20 < n_unique <= max(2000, len(df) // 2):
@@ -126,7 +128,6 @@ def run_leakage_deep(
                 ),
             })
 
-    datetime_cols = detect_datetime_columns(df)
     for col in datetime_cols:
         if col != target and (time_col is None or col != time_col):
             flag = {

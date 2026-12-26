@@ -17,6 +17,29 @@ def _pre(value: Any) -> str:
     return f"<pre>{_json(value)}</pre>"
 
 
+def _items(values: list) -> str:
+    return "<ul>" + "".join(f"<li>{html.escape(str(value))}</li>" for value in values) + "</ul>"
+
+
+def _verdict(report: dict) -> str:
+    summary = report.get("summary")
+    if not summary:
+        return "<p>No model has been trained in this session yet.</p>"
+    parts = [f"<p class='verdict'>{html.escape(summary['verdict'])}</p>", _items(summary["why"])]
+    if summary["warnings"]:
+        parts.append("<h3>Before you trust this</h3>" + _items(summary["warnings"]))
+    findings = [
+        f"{flag['column_name']}: {flag['reasoning']}" for flag in report.get("flags", [])
+        if flag.get("status") != "rejected"
+    ]
+    if findings:
+        parts.append("<h3>What the data check found</h3>" + _items(findings))
+    parts.append("<h3>What to do next</h3>" + _items(summary["next"] + (
+        report.get("recommended_next_actions", []) if summary["beats_guessing"] else []
+    )))
+    return "".join(parts)
+
+
 def render_report_html(report: dict) -> str:
     runs = report.get("runs") or []
     run_rows = "".join(
@@ -47,7 +70,7 @@ def render_report_html(report: dict) -> str:
         "<th>Score</th><th>Split</th></tr></thead>"
         f"<tbody>{run_rows}</tbody></table>"
     )
-    content = [
+    details = [
         _section("Session summary", _pre(summary)),
         _section("Question, assumptions, and journal", _pre({
             "session_goal": report.get("session_goal", ""),
@@ -56,7 +79,6 @@ def render_report_html(report: dict) -> str:
             "decisions": report.get("decisions", []),
             "journal": report.get("journal", []),
         })),
-        _section("Model comparison", table),
         _section("Data risks and assumptions", _pre({
             "flags": report.get("flags", []),
             "resolved_flags": report.get("resolved_flags", []),
@@ -77,7 +99,11 @@ def render_report_html(report: dict) -> str:
         _section("Workflow trace references", _pre(report.get("workflow_traces", []))),
         _section("Run evaluation, explainability, and provenance", "".join(evidence)),
         _section("Evidence-scoped claim register", _pre(report.get("claim_register", []))),
-        _section("Recommended next actions", _pre(report.get("recommended_next_actions", []))),
+    ]
+    content = [
+        _section("Result", _verdict(report)),
+        _section("Models tried", table),
+        "<details><summary>Full evidence, for audits and debugging</summary>", *details, "</details>",
     ]
     return """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -87,5 +113,6 @@ h1,h2,h3{line-height:1.2}section,article{background:#fff;border:1px solid #dfe3e
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f5f8;padding:.8rem;border-radius:5px}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;border-bottom:1px solid #dfe3eb;padding:.55rem}
 th{background:#f3f5f8}article{margin:1rem 0}h4{margin-bottom:.3rem}
+.verdict{font-size:1.4rem;font-weight:600;margin:.2rem 0}summary{cursor:pointer;padding:.5rem 0}
 @media print{body{background:#fff;margin:0;max-width:none}section,article{break-inside:avoid}}
 </style></head><body><h1>Stratum session report</h1>""" + "".join(content) + "</body></html>"

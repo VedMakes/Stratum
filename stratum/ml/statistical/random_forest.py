@@ -35,8 +35,9 @@ class RandomForestModel(BaseModel):
             "criterion": Categorical(["gini", "entropy", "log_loss"]) if mode == "Classifier" else Categorical(["squared_error", "absolute_error"]),  # Function to measure the quality of a split
             "verbose": 0, 
             "max_leaf_nodes" : Integer(10, 100),  # Maximum number of leaf nodes
-            "class_weight": Categorical([None, "balanced"]) if mode == "Classifier" else None
         }
+        if mode == "Classifier":
+            self.param_search_space["class_weight"] = Categorical([None, "balanced"])
         
     def explain_model(self):
         if self._best_model is None:

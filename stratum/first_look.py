@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import shlex
 
-from .audit import ID_PATTERN
+from .columns import ID_PATTERN, load_labeled
 from .common import load_csv
 from .data.profiler import run_profile
-from .data.splitter import file_sha256
-from .session import find_reusable_session, get_artifacts, get_flags, resolve_flag
+from .session import find_reusable_session, get_flags, resolve_flag
+from .tools.tool_audit import run_audit, saved_audits
 
 BLOCKING_CONFIDENCE = .85  # stratum_train refuses unreviewed leakage/ID columns from here up.
 RISK_ORDER = ("leakage", "id_col", "temporal", "imbalance", "null_pattern")
@@ -53,7 +53,11 @@ def _command(*parts: str) -> str:
 
 
 def run_inspect(file: str, target: str | None = None) -> dict:
-    df, error = load_csv(file, target)
+    notes = []
+    if target is None:
+        df, error = load_csv(file)
+    else:
+        df, notes, error = load_labeled(file, target)
     if error:
         return error
     profile = run_profile(file, target=target)
@@ -61,7 +65,7 @@ def run_inspect(file: str, target: str | None = None) -> dict:
         return profile
     result = {
         "sid": profile["sid"], "file": file, "target": target,
-        "rows": len(df), "columns": [str(name) for name in df.columns],
+        "rows": len(df), "columns": [str(name) for name in df.columns], "notes": notes,
     }
     if target is None:
         return {
@@ -70,16 +74,10 @@ def run_inspect(file: str, target: str | None = None) -> dict:
         }
 
     # Audit once per file version, so answers already given to its flags are kept.
-    fingerprint = file_sha256(file)
-    audits = [
-        item["metadata"] for item in get_artifacts(profile["sid"], kind="audit")
-        if item["metadata"].get("source_sha256") == fingerprint and item["metadata"].get("target") == target
-    ]
+    audits = saved_audits(profile["sid"], file, target)
     if audits:
-        flag_ids = set(audits[-1]["flag_ids"])
+        flag_ids = set(audits[-1]["metadata"]["flag_ids"])
     else:
-        from .tools.tool_audit import run_audit
-
         audit = run_audit(file, target, sid=profile["sid"])
         if "error" in audit:
             return audit
@@ -109,7 +107,8 @@ def run_inspect(file: str, target: str | None = None) -> dict:
     command = ["train", file, "--target", target]
     if time_col:
         command += ["--time-col", time_col]
-        excluded[time_col] = None
+        # A raw date is a different value on nearly every row, so models cannot learn from it.
+        excluded.update(dict.fromkeys(flag["column_name"] for flag in flags if flag["flag_type"] == "temporal"))
     elif group_col:
         command += ["--group-col", group_col]
     for column in excluded:
@@ -145,6 +144,7 @@ def keep_features(sid: str | None, columns: list[str]) -> dict | None:
 
 def render_inspect(result: dict) -> str:
     lines = [f"{result['file']}: {result['rows']:,} rows, {len(result['columns'])} columns"]
+    lines += result["notes"]
     if result["target"] is None:
         lines += ["Columns: " + ", ".join(result["columns"]), "", result["question"]]
     elif not result["risks"]:
@@ -168,34 +168,75 @@ def render_inspect(result: dict) -> str:
     return "\n".join(lines)
 
 
-def render_train(result: dict, target: str) -> str:
-    comparison = result["evaluation"]["comparison"]
-    lines = [f"Trained {result['model_name']} to predict `{target}`."]
-    if "model_score" in comparison:
-        verdict = "better than guessing" if comparison["model_beats_baseline"] else "NOT better than guessing"
-        if comparison["model_beats_baseline"] and result["split_metadata"]["test_rows"] < 30:
-            verdict = "looks better than guessing, but there are too few test rows to be sure"
-        better = "higher" if comparison["direction"] == "maximize" else "lower"
+def _without_model(argv: list[str]) -> list[str]:
+    """The same command without the flags that only suit the model it named."""
+    tied = ("--model", "--params", "--search-space", "--search-space-mode")
+    kept, skip = [], False
+    for item in argv:
+        if not skip and item.split("=", 1)[0] not in tied:
+            kept.append(item)
+        skip = item in tied
+    return kept
+
+
+def render_train(result: dict, args) -> str:
+    summary = result["summary"]
+    lines = [
+        f"Trained {result['model_name']} to predict `{args.target}`.", "",
+        f"Result: {summary['verdict']}", *(f"  {item}" for item in summary["why"]),
+    ]
+    if summary["warnings"]:
+        lines += ["", "Before you trust this:", *(f"  - {item}" for item in summary["warnings"])]
+    lines += ["", "Next:", *(f"  - {item}" for item in summary["next"])]
+    report = _command("report", "--sid", result["sid"], "--format", "html", "--output", "report.html")
+    if summary["beats_guessing"]:
         lines += [
-            "", f"Result: {verdict}.",
-            f"  Tested on {result['split_metadata']['test_rows']:,} rows the model did not train on.",
-            f"  {comparison['metric']} ({better} is better): model {comparison['model_score']:.3f}, "
-            f"simple guess {comparison['baseline_score']:.3f}",
+            f"  {report}",
+            f"  {_command('predict', result['model_id'])} NEW_ROWS.csv --output predictions.csv",
+            f"  {_command('export', result['model_id'], '--output', 'retrain.py')}",
         ]
     else:
-        lines += ["", f"Result: not assessed. {comparison['reason']}"]
-    top = [str(item["name"]) for item in result["top_features"][:3]]
-    if top:
-        lines.append("  Relies most on: " + ", ".join(top))
-    warnings = result["evaluation"]["warnings"]
-    if warnings:
-        lines += ["", "Before you trust this:", *(f"  - {item}" for item in warnings)]
+        other = "logistic_regression" if result["task"] == "classification" else "linear_regression"
+        other = "random_forest" if result["model_name"] != "random_forest" else other
+        lines += [f"  {_command(*_without_model(args.argv), '--model', other)}", f"  {report}"]
+    return "\n".join(lines)
+
+
+def render_predict(result: dict, args) -> str:
+    lines = [f"Scored {result['rows_scored']:,} rows with {result['model_id']}."]
+    if result["class_distribution"]:
+        lines.append("Predicted: " + ", ".join(f"{k} on {v:,}" for k, v in result["class_distribution"].items()))
+    lines += [f"  Warning: {item}" for item in result["warnings"]]
+    if result["output_path"]:
+        return "\n".join([*lines, f"Saved every row to {result['output_path']}"])
+    lines += [f"  row {row['row_index'] + 1}: {row['prediction']}" for row in result["predictions"][:10]]
+    return "\n".join([*lines, "Add --output predictions.csv to save every row."])
+
+
+def render_export(result: dict, args) -> str:
+    if not result["script_path"]:
+        return result["script"]
+    return (
+        f"Wrote {result['script_path']}. It repeats this run's split and training.\n\nNext:\n"
+        f"  python {shlex.quote(result['script_path'])} YOUR_DATA.csv"
+    )
+
+
+def render_report(result: dict, args) -> str:
+    summary = result["summary"]
+    command = _command("report", "--sid", result["sid"], "--format", "html", "--output", "report.html")
+    if not summary:
+        return f"No model has been trained on {result['dataset']} yet. Start with: stratum inspect"
     return "\n".join([
-        *lines, "", "Next:",
-        f"  {_command('report', '--sid', result['sid'], '--format', 'html', '--output', 'report.html')}",
-        f"  {_command('predict', result['model_id'])} NEW_ROWS.csv --output predictions.csv",
-        f"  {_command('export', result['model_id'], '--output', 'retrain.py')}",
+        f"Best model for {result['dataset']}: {summary['verdict']}", *(f"  {item}" for item in summary["why"]),
+        "", "Full report:", f"  {command}",
     ])
+
+
+RENDERERS = {
+    "inspect": lambda result, args: render_inspect(result), "train": render_train, "predict": render_predict,
+    "export": render_export, "report": render_report,
+}
 
 
 def render_error(result: dict) -> str:

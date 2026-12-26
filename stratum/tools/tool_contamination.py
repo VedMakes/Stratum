@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pandas as pd
 
+from ..columns import parse_times
 from ..common import json_safe, load_csv
 
 
@@ -57,8 +58,9 @@ def run_contamination(
             })
 
     if time_col and time_col in train.columns and time_col in test.columns:
-        train_time = pd.to_datetime(train[time_col], errors="coerce")
-        test_time = pd.to_datetime(test[time_col], errors="coerce")
+        # Read both files' dates together so they get the same day/month order.
+        times = parse_times(pd.concat([train[time_col], test[time_col]], ignore_index=True))
+        train_time, test_time = times[:len(train)], times[len(train):]
         if train_time.notna().any() and test_time.notna().any() and test_time.min() < train_time.max():
             flags.append({
                 "flag_type": "temporal_overlap",

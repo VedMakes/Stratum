@@ -1,26 +1,18 @@
 from __future__ import annotations
 
-import re
-
 import pandas as pd
 
+from .columns import id_evidence
 from .data.profiler import detect_datetime_columns, profile_target_relationship
+from .ml.policy import infer_task as infer_model_task
 
-ID_PATTERN = re.compile(r"(^id$|_id$|uuid|(^|_)key$|(^|_)index$|(^|_)idx$|no\.?$)", re.I)
 LEAK_NAMES = ("date", "time", "paid", "received", "completed", "final", "result", "outcome", "after", "post", "end_")
 
 
 def infer_task(target: pd.Series) -> str:
-    unique = target.nunique(dropna=True)
-    if unique == 2:
-        return "binary"
-    if unique <= 20 and (
-        pd.api.types.is_integer_dtype(target)
-        or pd.api.types.is_bool_dtype(target)
-        or not pd.api.types.is_numeric_dtype(target)
-    ):
-        return "multiclass"
-    return "regression"
+    if infer_model_task(target) == "regression":
+        return "regression"
+    return "binary" if target.nunique(dropna=True) == 2 else "multiclass"
 
 
 def _encoded_target(target: pd.Series) -> pd.Series | None:
@@ -42,6 +34,7 @@ def inspect_dataframe(df: pd.DataFrame, target: str) -> tuple[list[dict], dict]:
         for item in profile_target_relationship(df, target)
         if item["abs_statistic"] is not None
     }
+    datetime_columns = set(detect_datetime_columns(df))
     flags = []
     for col in df.columns:
         if col == target:
@@ -62,13 +55,12 @@ def inspect_dataframe(df: pd.DataFrame, target: str) -> tuple[list[dict], dict]:
                 + (" and the column name suggests post-outcome data." if name_signal else "."),
                 "recommendation": "drop" if confidence >= .85 else "investigate",
             })
-        if ID_PATTERN.search(str(col)):
-            unique_ratio = series.nunique(dropna=True) / max(len(series), 1)
+        identifier = None if str(col) in datetime_columns else id_evidence(str(col), series)
+        if identifier:
+            confidence, reasoning = identifier
             flags.append({
-                "flag_type": "id_col", "column": str(col),
-                "confidence": min(1.0, .7 + .3 * unique_ratio),
-                "reasoning": f"ID-like name with {unique_ratio:.1%} unique values.",
-                "recommendation": "drop" if unique_ratio > .95 else "investigate",
+                "flag_type": "id_col", "column": str(col), "confidence": confidence, "reasoning": reasoning,
+                "recommendation": "drop" if confidence >= .95 else "investigate",
             })
         null_rate = float(series.isna().mean())
         null_corr = 0.0
@@ -96,11 +88,6 @@ def inspect_dataframe(df: pd.DataFrame, target: str) -> tuple[list[dict], dict]:
                 "reasoning": f"Minority class is {counts.min():.1%}; imbalance ratio is {ratio:.2f}:1.",
                 "recommendation": "investigate",
             })
-    datetime_columns = set(detect_datetime_columns(df))
-    datetime_columns.update(
-        str(col) for col in df.columns
-        if col != target and pd.api.types.is_datetime64_any_dtype(df[col])
-    )
     for col in sorted(datetime_columns):
         if col == target:
             continue

@@ -61,9 +61,9 @@ def _comparability(a: dict, b: dict, metric_a: str, metric_b: str,
 def run_compare(model_id_a: str, model_id_b: str, sid: str | None = None) -> dict:
     a, b = get_run(model_id_a), get_run(model_id_b)
     if not a:
-        return {"error": f"Model '{model_id_a}' not found. Run stratum_train first."}
+        return {"error": f"Model '{model_id_a}' not found. Train a model first."}
     if not b:
-        return {"error": f"Model '{model_id_b}' not found. Run stratum_train first."}
+        return {"error": f"Model '{model_id_b}' not found. Train a model first."}
     if sid and (a["sid"] != sid or b["sid"] != sid):
         return {"error": "Both models must belong to the supplied session."}
     metric_a, value_a, direction_a = _primary(a)

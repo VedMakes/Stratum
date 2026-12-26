@@ -27,7 +27,16 @@ def test_pyproject_exposes_mcp_script_and_packages():
 def test_built_wheel_contains_agent_skill(tmp_path):
     wheel_dir = tmp_path / "wheel"
     wheel_dir.mkdir()
-    project_root = Path(__file__).resolve().parents[1]
+    # Build what git holds: setuptools would reuse stale code from a local build/ folder.
+    repository = Path(__file__).resolve().parents[1]
+    project_root = tmp_path / "source"
+    listed = subprocess.run(
+        ["git", "ls-files", "-co", "--exclude-standard"], cwd=repository, capture_output=True, text=True, check=True,
+    ).stdout.splitlines()
+    for name in listed:
+        if (repository / name).is_file():
+            (project_root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(repository / name, project_root / name)
     build_python = next(
         (
             candidate

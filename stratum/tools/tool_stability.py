@@ -11,6 +11,7 @@ from sklearn.model_selection import (
     cross_val_score,
 )
 
+from ..columns import parse_times
 from ..common import json_safe
 from ..data.splitter import file_sha256, frame_fingerprint
 from ..session import save_artifact
@@ -119,7 +120,7 @@ def run_stability(
         time_col = parameters.get("time_col")
         if not time_col or time_col not in df:
             return {"error": "Time-aware stability requires the saved time column in the evaluation CSV."}
-        parsed = pd.to_datetime(df[time_col], errors="coerce")
+        parsed = parse_times(df[time_col])
         failures = parsed.isna() & df[time_col].notna()
         if failures.any():
             return {"error": f"Time column '{time_col}' contains {int(failures.sum())} unparseable values."}

@@ -5,7 +5,8 @@ import pandas as pd
 from sklearn.base import clone
 from sklearn.model_selection import GroupKFold, StratifiedKFold, TimeSeriesSplit, train_test_split
 
-from ..common import json_safe, load_csv
+from ..columns import load_labeled
+from ..common import json_safe
 from ..data.splitter import file_sha256, frame_fingerprint
 from ..session import get_artifacts, get_candidate_freeze, save_artifact
 from .eval_common import load_run_model, match_positive_label, operating_point_report, select_positive
@@ -33,7 +34,7 @@ def _training_rows(run: dict, file: str) -> tuple[pd.DataFrame | None, dict | No
         return train_df, error
     if not split.get("train_row_fingerprint"):
         return None, {"error": "This run does not record its training rows; retrain it first."}
-    df, error = load_csv(file, target)
+    df, _, error = load_labeled(file, target)
     if error:
         return None, error
     # Repeat stratum_train's implicit holdout, then prove it gives the same rows.

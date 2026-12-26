@@ -42,8 +42,7 @@ def test_compare_and_export(tmp_path):
     output = tmp_path / "export.py"
     exported = run_export("b", str(output))
     assert Path(exported["script_path"]).exists()
-    assert exported["script"].lower().count("stratum") == 1  # only the import below
-    assert "sep=None, engine=\"python\"" in exported["script"]
+    assert exported["script"].lower().count("stratum") == 2  # only the imports
     assert "from stratum.ml import train" in exported["script"]
 
     data = tmp_path / "data.csv"

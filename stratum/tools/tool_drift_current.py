@@ -28,7 +28,7 @@ def run_drift_current(
 ) -> dict:
     run = get_run(model_id)
     if not run:
-        return {"error": f"Model '{model_id}' not found. Run stratum_train first."}
+        return {"error": f"Model '{model_id}' not found. Train a model first."}
     if sid and sid != run["sid"]:
         return {"error": f"Model '{model_id}' does not belong to session '{sid}'."}
     profile = ((run.get("provenance") or {}).get("dataset") or {}).get("drift_reference")

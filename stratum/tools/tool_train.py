@@ -3,15 +3,18 @@ from __future__ import annotations
 import os
 import uuid
 import time
+import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.metrics import get_scorer
 from sklearn.model_selection import GroupKFold, TimeSeriesSplit, train_test_split
 from sklearn.tree import DecisionTreeClassifier, export_text
 
+from ..columns import load_labeled, parse_times
 from ..common import load_csv, stratum_home
 from ..core import core_policy, core_train
 from ..scoring import resolve_scorer
@@ -70,7 +73,7 @@ def _ordered_time_values(values: pd.Series, column: str) -> pd.Series:
         parsed = pd.to_numeric(values, errors="coerce")
         failures = ~np.isfinite(parsed.to_numpy(dtype=float))
     else:
-        parsed = pd.to_datetime(values, errors="coerce", utc=True)
+        parsed = parse_times(values)
         failures = parsed.isna().to_numpy()
     if failures.any():
         raise ValueError(
@@ -92,6 +95,8 @@ from ..session import (
     save_evaluation_use,
     save_run,
 )
+from .tool_audit import run_audit, saved_audits
+from ..plain import training_summary
 from ..provenance import artifact_record, build_run_provenance, compact_provenance
 from ..assurance import ASSURANCE_POLICY_VERSION, EvaluationUse
 
@@ -354,7 +359,7 @@ def run_train(
     tune = params is None or search_space is not None
     if not tune and (n_trials is not None or timeout is not None):
         return {"error": "n_trials and timeout need tuning; add search_space or drop params."}
-    df, error = load_csv(file, target)
+    df, target_warnings, error = load_labeled(file, target)
     if error:
         return error
     if split_id and not sid:
@@ -571,14 +576,8 @@ def run_train(
         feature_columns = [name for name in feature_columns if name not in exclude_features]
     if not feature_columns:
         return {"error": "No model features remain after exclusions."}
-    audit_artifacts = [
-        artifact for artifact in get_artifacts(sid, kind="audit")
-        if (artifact.get("metadata") or {}).get("source_sha256") == file_sha256(file)
-        and (artifact.get("metadata") or {}).get("target") == target
-    ]
+    audit_artifacts = saved_audits(sid, file, target)
     if not active_spec and audit_mode == "required" and not audit_artifacts:
-        from .tool_audit import run_audit
-
         audit_result = run_audit(file, target, sid=sid)
         if "error" in audit_result:
             return {"error": f"Pre-training audit failed: {audit_result['error']}", "sid": sid}
@@ -674,22 +673,32 @@ def run_train(
     model_id = None
     try:
         training_started = time.perf_counter()
-        result = core_train()(
-            selected_task, selected_model, X_train, y_train,
-            tune=tune,
-            params=params,
-            preset=policy.preset,
-            n_trials=resolved_n_trials,
-            timeout=resolved_timeout,
-            crossval=policy.crossval or cv_splitter is not None,
-            cv_splitter=cv_splitter if tune else None,
-            cv_groups=cv_groups if tune else None,
-            metric=metric,
-            metric_direction=metric_direction,
-            search_space=search_space,
-            search_space_mode=search_space_mode,
-        )
-        best_params = result.best_params if tune else dict(params)
+        with warnings.catch_warnings(record=True) as raised:
+            warnings.simplefilter("always")
+            result = core_train()(
+                selected_task, selected_model, X_train, y_train,
+                tune=tune,
+                params=params,
+                preset=policy.preset,
+                n_trials=resolved_n_trials,
+                timeout=resolved_timeout,
+                crossval=policy.crossval or cv_splitter is not None,
+                cv_splitter=cv_splitter if tune else None,
+                cv_groups=cv_groups if tune else None,
+                metric=metric,
+                metric_direction=metric_direction,
+                search_space=search_space,
+                search_space_mode=search_space_mode,
+            )
+        for item in raised:
+            if issubclass(item.category, ConvergenceWarning):
+                target_warnings.append(
+                    "The model stopped before it fully settled, so its score may change a little if you train again "
+                    "with a higher max_iter."
+                )
+            else:
+                warnings.warn_explicit(item.message, item.category, item.filename, item.lineno)
+        best_params = result.best_params
         training_wall_seconds = time.perf_counter() - training_started
         model_id = f"run_{uuid.uuid4().hex[:12]}"
         evaluation_frame = pd.concat([X_test, y_test.rename(target)], axis=1)
@@ -734,8 +743,9 @@ def run_train(
         )
         if not split_id:
             evaluation["warnings"].append(
-                f"No split_id was given, so Stratum held out a {split_metadata['strategy']} 20% of rows (seed 42). "
-                "If rows share entities or follow time order, create a group or temporal split with stratum_split."
+                f"No split was chosen, so the test rows are a {split_metadata['strategy']} 20% of the file. If several "
+                "rows belong to one person or thing, or rows follow time order, split by that column instead: "
+                "--group-col or --time-col on the command line, stratum_split for agents."
             )
         if not active_spec and not audit_artifacts:
             evaluation["warnings"].append(
@@ -761,6 +771,7 @@ def run_train(
             except (AttributeError, NotImplementedError, RuntimeError, ValueError):
                 pass
             evaluation["calibration_bins"] = calibration_bins(y_test, scores)
+        evaluation["warnings"].extend(dict.fromkeys(target_warnings))
         evaluation["warnings"].extend(
             warning for warning in evaluation_warnings(
                 selected_task, y_test, metrics, scores if selected_task == "classification" else None
@@ -930,6 +941,9 @@ def run_train(
         "model_path": str(artifact_path), "training_policy": training_policy,
         "split_metadata": split_metadata,
         "evaluation": evaluation,
+        "summary": training_summary({
+            "evaluation": evaluation, "split_metadata": split_metadata, "top_features": top_features,
+        }),
         "provenance": compact_provenance(provenance),
         "tracking": tracking,
     }

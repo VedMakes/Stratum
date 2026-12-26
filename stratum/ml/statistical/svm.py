@@ -60,13 +60,13 @@ class SVMModel(BaseModel):
         if mode == "Regressor":
             self.param_search_space["epsilon"] = Real(1e-3, 1.0, prior="log-uniform")
 
-    def _init_model(self, params, use_cuda=False):
-        params = dict(params)
+    def _resolve_params(self, params):
+        params = super()._resolve_params(params)
         if params.get("kernel") != "poly":
             params.pop("degree", None)
         if params.get("kernel") not in {"poly", "sigmoid"}:
             params.pop("coef0", None)
-        return super()._init_model(params, use_cuda=use_cuda)
+        return params
 
     def explain_model(self, sample_fraction=0.2, max_samples=1000, n_repeats=10):
         if self._best_model is None:

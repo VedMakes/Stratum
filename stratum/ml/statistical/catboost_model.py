@@ -14,6 +14,7 @@ class CatBoostModel(BaseModel):
                 task_type='GPU' if self._enable_CUDA else 'CPU',
                 verbose=False,
                 allow_writing_files=False,
+                thread_count=self.n_jobs,
             )
         elif mode == "Classifier":
             self._model = CatBoostClassifier(
@@ -21,6 +22,7 @@ class CatBoostModel(BaseModel):
                 task_type='GPU' if self._enable_CUDA else 'CPU',
                 verbose=False,
                 allow_writing_files=False,
+                thread_count=self.n_jobs,
             )
         else:
             raise ValueError(f"Unsupported mode: {mode}")

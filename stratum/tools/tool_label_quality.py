@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 
 from ..audit import infer_task
+from ..columns import parse_times
 from ..common import json_safe, load_csv
 
 
@@ -67,7 +68,7 @@ def run_label_quality(
                 })
 
         if time_col and time_col in df.columns:
-            parsed = pd.to_datetime(df[time_col], errors="coerce")
+            parsed = parse_times(df[time_col])
             valid = df.loc[parsed.notna()].assign(__time=parsed[parsed.notna()])
             if len(valid) >= 10:
                 ordered = valid.sort_values("__time")

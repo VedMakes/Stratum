@@ -9,9 +9,9 @@ class XGBoostModel(BaseModel):
         super().__init__(mode = mode, crossval = crossval, needs_scaling = False, use_smote= use_smote, supports_cuda = supports_cuda, verbose=verbose)
         
         if mode == "Regressor":
-            self._model = XGBRegressor(random_state=42, enable_categorical=True, device='cuda' if self._enable_CUDA else 'cpu', tree_method = 'hist')
+            self._model = XGBRegressor(random_state=42, enable_categorical=True, device='cuda' if self._enable_CUDA else 'cpu', tree_method = 'hist', n_jobs=self.n_jobs)
         elif mode == "Classifier":
-            self._model = XGBClassifier(random_state=42, enable_categorical=True, device='cuda' if self._enable_CUDA else 'cpu', tree_method = 'hist')
+            self._model = XGBClassifier(random_state=42, enable_categorical=True, device='cuda' if self._enable_CUDA else 'cpu', tree_method = 'hist', n_jobs=self.n_jobs)
         else:
             raise ValueError(f"Unsupported mode: {mode}")
         

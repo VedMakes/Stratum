@@ -71,8 +71,8 @@ below do the same work one command at a time.
 
 The CLI provides direct local access to the same profiling, audit, split,
 training, validation, reporting, and artifact workflows. This synthetic example
-contains no real customer data and is intentionally tiny; its model metrics are
-not evidence of useful generalization:
+contains no real customer data, so its model metrics are not evidence of useful
+generalization:
 
 Run each step and copy the IDs printed in the JSON response into the next
 command. First profile the data, then audit it using the returned `sid`:
@@ -92,10 +92,10 @@ stratum report --sid PASTE_SID_HERE --format html --output session-report.html
 ```
 
 Replace each `PASTE_..._HERE` placeholder with the matching value from the
-previous command's JSON. With only 32 synthetic rows, the holdout is tiny; do
+previous command's JSON. The 400 rows are synthetic; do
 not interpret its scores as evidence that a model will work on real data.
 The example audit flags `support_calls` because it closely tracks the target
-in this tiny fixture; the command excludes it for the demo. On real data,
+in this fixture; the command excludes it for the demo. On real data,
 review flagged features with domain knowledge rather than automatically
 dropping them. Training runs a dataset-bound audit if one has not been saved;
 high-confidence leakage/ID flags on selected features block fitting. An

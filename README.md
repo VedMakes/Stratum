@@ -52,7 +52,7 @@ guess, reasons to be careful, and the next commands with their IDs filled in.
 **3. Use the result.** Those commands write a report, score new rows, or export
 a Python script that repeats the same split and training.
 
-The example has 32 made-up rows. It shows the steps, not a useful model.
+The example has 400 made-up customers, so its scores mean nothing beyond the demo.
 
 ## Use It With An AI Agent
 

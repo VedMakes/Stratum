@@ -626,6 +626,16 @@ def list_sessions(limit: int = 20, db_path: str | Path | None = None) -> list[di
     return [dict(row) for row in rows]
 
 
+def latest_session_id(db_path: str | Path | None = None) -> str | None:
+    """The session trained in most recently, or the newest one when nothing has been trained."""
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT sid FROM runs ORDER BY created_at DESC, rowid DESC LIMIT 1").fetchone()
+    if row:
+        return row["sid"]
+    newest = list_sessions(1, db_path)
+    return newest[0]["sid"] if newest else None
+
+
 def ensure_session(
     sid: str | None, dataset_path: str = "", target_col: str = "", goal: str = ""
 ) -> tuple[str | None, dict | None]:

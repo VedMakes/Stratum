@@ -197,7 +197,7 @@ def test_group_split_training_excludes_group_feature(tmp_path, monkeypatch):
 
 def test_temporal_training_uses_time_series_cv(tmp_path, monkeypatch):
     df = pd.DataFrame({
-        "signal": range(60),
+        "signal": [value * value % 17 for value in range(60)],
         "when": pd.date_range("2025-01-01", periods=60).astype(str),
         "target": [0, 1] * 30,
     })
