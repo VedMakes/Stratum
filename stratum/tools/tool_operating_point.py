@@ -3,13 +3,14 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from sklearn.base import clone
-from sklearn.model_selection import GroupKFold, StratifiedKFold, TimeSeriesSplit, train_test_split
+from sklearn.model_selection import GroupKFold, StratifiedKFold, TimeSeriesSplit
 
 from ..columns import load_labeled
 from ..common import json_safe
 from ..data.splitter import file_sha256, frame_fingerprint
 from ..session import get_artifacts, get_candidate_freeze, save_artifact
 from .eval_common import load_run_model, match_positive_label, operating_point_report, select_positive
+from .split_common import _load_saved_split, repeatable_split, walk_forward
 
 METRICS = {"positive_f1", "balanced_accuracy"}
 FOLDS = 5
@@ -25,8 +26,6 @@ def latest_operating_point(run: dict) -> dict | None:
 
 
 def _training_rows(run: dict, file: str) -> tuple[pd.DataFrame | None, dict | None]:
-    from .tool_train import _load_saved_split
-
     split = run.get("split_metadata") or {}
     target = run["target_col"]
     if split.get("split_id"):
@@ -38,12 +37,7 @@ def _training_rows(run: dict, file: str) -> tuple[pd.DataFrame | None, dict | No
     if error:
         return None, error
     # Repeat stratum_train's implicit holdout, then prove it gives the same rows.
-    parameters = split["parameters"]
-    X_train, _, y_train, _ = train_test_split(
-        df.drop(columns=[target]), df[target], test_size=parameters["test_size"],
-        random_state=parameters["seed"], stratify=df[target] if parameters["stratify"] else None,
-    )
-    train_df = pd.concat([X_train, y_train], axis=1)
+    train_df, _ = repeatable_split(df, target, split["parameters"])
     if frame_fingerprint(train_df) != split["train_row_fingerprint"]:
         return None, {"error": "The file no longer gives this run's training rows; pass the CSV it was trained on."}
     return train_df, None
@@ -51,18 +45,12 @@ def _training_rows(run: dict, file: str) -> tuple[pd.DataFrame | None, dict | No
 
 def _folds(run: dict, train_df: pd.DataFrame) -> tuple[pd.DataFrame, list, str]:
     """Split training rows the way the run's own design allows."""
-    from .tool_train import _TimestampGroupedTimeSeriesSplit, _ordered_time_values
-
     split = run.get("split_metadata") or {}
     parameters = split.get("parameters") or {}
     plan = (run.get("training_policy") or {}).get("validation_plan")
     if plan:
-        times = _ordered_time_values(train_df[plan["time_column"]], plan["time_column"])
-        order = np.argsort(times.to_numpy(), kind="stable")
+        cv, order = walk_forward(train_df, plan["time_column"], plan["n_splits"], plan.get("gap_periods", 0))
         train_df = train_df.iloc[order].reset_index(drop=True)
-        cv = _TimestampGroupedTimeSeriesSplit(
-            times.iloc[order], n_splits=plan["n_splits"], gap_periods=plan.get("gap_periods", 0),
-        )
         return train_df, list(cv.split(train_df)), "time_series_grouped_by_timestamp"
     if split.get("strategy") == "group":
         groups = train_df[parameters["group_col"]]

@@ -207,6 +207,7 @@ def train(
     else:
         wrapper.fit(X, y, params=params)
 
+    score_spec = getattr(wrapper, "_score_spec", None)
     return TrainingResult(
         model=wrapper,
         task=normalized_task,
@@ -218,8 +219,8 @@ def train(
             "n_trials": preset_config["n_trials"] if tune and n_trials is None else n_trials,
             "timeout": preset_config["timeout"] if tune and timeout is None else timeout,
             "crossval": getattr(wrapper, "opt_crossval", None),
-            "metric_direction": getattr(wrapper, "_score_direction", None),
-            "metric_response": getattr(wrapper, "_score_needs_response", None),
+            "metric_direction": getattr(score_spec, "direction", None),
+            "metric_response": getattr(score_spec, "response", None),
             "search_space_source": "custom" if normalized_search_space is not None else "model_default",
             "search_space": normalized_search_space,
         },

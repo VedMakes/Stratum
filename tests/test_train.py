@@ -229,7 +229,8 @@ def test_temporal_training_uses_time_series_cv(tmp_path, monkeypatch):
 
 
 def test_timestamp_grouped_time_series_split_respects_order_ties_and_gap():
-    from stratum.tools.tool_train import _TimestampGroupedTimeSeriesSplit
+    from stratum.tools import split_common
+    from stratum.tools.split_common import _TimestampGroupedTimeSeriesSplit
     import pytest
 
     times = pd.Series(pd.date_range("2025-01-01", periods=20).repeat(2))
@@ -247,13 +248,13 @@ def test_timestamp_grouped_time_series_split_respects_order_ties_and_gap():
     assert times.iloc[first_valid].min() - times.iloc[first_train].max() == pd.Timedelta(days=2)
 
     with pytest.raises(ValueError, match="invalid values"):
-        tool_train._ordered_time_values(pd.Series(["2025-01-01", "not-a-time"]), "when")
+        split_common._ordered_time_values(pd.Series(["2025-01-01", "not-a-time"]), "when")
     with pytest.raises(ValueError, match="null values"):
-        tool_train._ordered_time_values(pd.Series(["2025-01-01", None]), "when")
+        split_common._ordered_time_values(pd.Series(["2025-01-01", None]), "when")
     with pytest.raises(ValueError, match="boolean values"):
-        tool_train._ordered_time_values(pd.Series([True, False]), "when")
+        split_common._ordered_time_values(pd.Series([True, False]), "when")
     with pytest.raises(ValueError, match="invalid values"):
-        tool_train._ordered_time_values(pd.Series([1.0, np.inf]), "when")
+        split_common._ordered_time_values(pd.Series([1.0, np.inf]), "when")
     with pytest.raises(ValueError, match="needs more than 2 unique training periods"):
         _TimestampGroupedTimeSeriesSplit(pd.Series(pd.date_range("2025-01-01", periods=2)), 2, 0)
 

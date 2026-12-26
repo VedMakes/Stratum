@@ -6,22 +6,36 @@ import numpy as np
 import pandas as pd
 from scipy.stats import chi2_contingency, pointbiserialr
 
+from ..columns import is_number
 from ..common import json_safe, load_csv
+from ..ml.policy import infer_task
 from ..session import ensure_session, find_reusable_session, get_journal, log_event, save_artifact, set_session_goal
 from ..privacy import values_withheld_reason
 from .contracts import build_data_contract, detect_datetime_columns
 
 
-def _cramers_v(x: pd.Series, y: pd.Series) -> float:
-    table = pd.crosstab(x, y)
-    if table.empty:
-        return 0.0
-    chi2, _, _, _ = chi2_contingency(table)
-    n = table.sum().sum()
+def category_strength(feature: pd.Series, target: pd.Series) -> tuple[float, str]:
+    """How strongly a category column tracks the target, from 0 to 1, with its method.
+
+    Both measures are corrected for the number of categories: uncorrected, any column
+    with few rows per category seems to match the target.
+    """
+    paired = pd.DataFrame({"x": feature.astype(str), "y": target})[feature.notna() & target.notna()]
+    n, groups = len(paired), paired["x"].nunique()
+    if infer_task(target) == "regression":
+        y = paired["y"].astype(float)
+        total = float(((y - y.mean()) ** 2).sum())
+        if groups < 2 or n <= groups or not total:
+            return 0.0, "correlation_ratio"
+        within = float(((y - y.groupby(paired["x"]).transform("mean")) ** 2).sum())
+        return float(np.sqrt(max(0.0, 1 - (within / (n - groups)) / (total / (n - 1))))), "correlation_ratio"
+    table = pd.crosstab(paired["x"], paired["y"].astype(str))
+    if table.empty or min(table.shape) < 2:
+        return 0.0, "cramers_v"
     r, k = table.shape
-    if n == 0 or min(r, k) <= 1:
-        return 0.0
-    return float(np.sqrt(chi2 / (n * (min(r, k) - 1))))
+    phi2 = max(0.0, chi2_contingency(table, correction=False)[0] / n - (r - 1) * (k - 1) / (n - 1))
+    room = min(r - (r - 1) ** 2 / (n - 1), k - (k - 1) ** 2 / (n - 1)) - 1
+    return (float(min(1.0, np.sqrt(phi2 / room))) if room > 0 else 0.0), "cramers_v"
 
 
 def _encoded_binary(series: pd.Series) -> pd.Series:
@@ -44,7 +58,7 @@ def profile_target_relationship(df: pd.DataFrame, target: str) -> list[dict]:
         aligned_target = paired.iloc[:, 1]
 
         try:
-            if pd.api.types.is_numeric_dtype(feature):
+            if is_number(feature):
                 clean_feature = pd.to_numeric(feature, errors="coerce")
                 valid = clean_feature.notna()
                 clean_feature = clean_feature[valid]
@@ -62,8 +76,7 @@ def profile_target_relationship(df: pd.DataFrame, target: str) -> list[dict]:
             else:
                 if feature.nunique(dropna=True) > 50:
                     continue
-                stat = _cramers_v(feature.astype(str), aligned_target.astype(str))
-                method = "cramers_v"
+                stat, method = category_strength(feature, aligned_target)
             results.append({
                 "column": str(col),
                 "method": method,
@@ -171,7 +184,7 @@ def run_profile(
         withheld = None if include_values else values_withheld_reason(name, series)
         if withheld:
             item["values_withheld"] = withheld
-        elif pd.api.types.is_numeric_dtype(series):
+        elif is_number(series):
             clean = series.dropna()
             std = float(clean.std()) if len(clean) > 1 else 0.0
             item.update({

@@ -1,5 +1,6 @@
 from abc import ABC
 from dataclasses import dataclass
+from importlib import import_module
 from inspect import Parameter, signature
 from typing import Any, Callable, Optional
 import copy
@@ -29,6 +30,8 @@ from sklearn.model_selection import KFold, StratifiedKFold, cross_val_score, tra
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
+from ..scoring import normalize_direction
+
 
 @dataclass
 class ScoreSpec:
@@ -38,6 +41,33 @@ class ScoreSpec:
     cv_scorer: Any
     response: Optional[str] = None
     estimator_scorer: Any = None
+
+
+def as_array(values):
+    """Pandas, cuDF or CuPy values as a NumPy array."""
+    if hasattr(values, "to_numpy"):
+        values = values.to_numpy()
+    if hasattr(values, "get"):
+        values = values.get()
+    return np.asarray(values)
+
+
+def prediction_scores(estimator, X):
+    """Probabilities, or decision scores without them; one column (the second class) for two classes."""
+    for method in ("predict_proba", "decision_function"):
+        try:
+            scores = getattr(estimator, method)(X)
+        except AttributeError:
+            continue
+        return scores[:, 1] if getattr(scores, "ndim", 1) == 2 and scores.shape[1] == 2 else scores
+    raise RuntimeError("Selected score needs predict_proba or decision_function.")
+
+
+def finite_score(name, value):
+    value = float(value)
+    if not np.isfinite(value):
+        raise ValueError(f"Scorer '{name}' returned a non-finite value: {value}.")
+    return value
 
 
 class EstimatorScorer:
@@ -50,37 +80,9 @@ class EstimatorScorer:
         self.name = name
 
     def __call__(self, estimator, X, y):
-        if self.response == "score":
-            y_pred = self._predict_score(estimator, X)
-        else:
-            y_pred = estimator.predict(X)
-
-        value = float(self.metric(self._as_metric_array(y), self._as_metric_array(y_pred)))
-        if not np.isfinite(value):
-            raise ValueError(f"Scorer '{self.name}' returned a non-finite value: {value}.")
+        y_pred = prediction_scores(estimator, X) if self.response == "score" else estimator.predict(X)
+        value = finite_score(self.name, self.metric(as_array(y), as_array(y_pred)))
         return -value if self.direction == "minimize" else value
-
-    def _predict_score(self, estimator, X):
-        if hasattr(estimator, "predict_proba"):
-            try:
-                y_score = estimator.predict_proba(X)
-            except AttributeError:
-                y_score = None
-            if y_score is not None:
-                if getattr(y_score, "ndim", 1) == 2 and y_score.shape[1] == 2:
-                    return y_score[:, 1]
-                return y_score
-        if hasattr(estimator, "decision_function"):
-            return estimator.decision_function(X)
-        raise RuntimeError("Selected score needs predict_proba or decision_function.")
-
-    @staticmethod
-    def _as_metric_array(values):
-        if hasattr(values, "to_numpy"):
-            values = values.to_numpy()
-        if hasattr(values, "get"):
-            values = values.get()
-        return np.asarray(values)
 
 
 class DummyEncoder(BaseEstimator, TransformerMixin):
@@ -275,6 +277,8 @@ class BaseModel(ABC):
     - self.param_search_space: dict of skopt.space dimensions or fixed values
     """
 
+    handles_categories = False  # True when the estimator reads category columns itself.
+
     valid_modes = {"Regressor", "Classifier"}
 
     def __init__(
@@ -305,11 +309,6 @@ class BaseModel(ABC):
         self._model = None
         self._params = {}
         self._score_spec = None
-        self._scorer = None
-        self._metric_func = None
-        self._cv_scorer = None
-        self._score_direction = None
-        self._score_needs_response = None
         self._optuna_study_params = None
         self._study = None
         self._best_model = None
@@ -334,11 +333,6 @@ class BaseModel(ABC):
 
     def set_loss_function(self, function_name_or_callable, direction=None, response=None):
         self._score_spec = self._make_score_spec(function_name_or_callable, direction=direction, response=response)
-        self._scorer = self._score_spec.metric
-        self._metric_func = self._score_spec.metric
-        self._cv_scorer = self._score_spec.cv_scorer
-        self._score_direction = self._score_spec.direction
-        self._score_needs_response = self._score_spec.response
         return self
 
     def set_scorer(self, scorer, direction="maximize", response=None):
@@ -468,36 +462,31 @@ class BaseModel(ABC):
         return self.fit()
 
     def score(self, X, y):
-        if self._best_model is None:
-            raise RuntimeError("No model is available. Call optimize or fit first.")
+        model = self.get_best_model()
         self._ensure_score_spec()
         if self._enable_CUDA:
             X, y = self._port_data_to_cuda(X, y)
-        return self._score_estimator(self._best_model, X, y)
+        return self._score_estimator(model, X, y)
 
     def predict(self, X):
-        if self._best_model is None:
-            raise RuntimeError("No model is available. Call optimize or fit first.")
+        model = self.get_best_model()
         if self._enable_CUDA:
             X = self._port_X_to_cuda(X)
-        predictions = self._best_model.predict(X)
+        predictions = model.predict(X)
         return self._decode_target_output(predictions) if self._enable_CUDA else predictions
 
     def predict_proba(self, X):
-        if self._best_model is None:
-            raise RuntimeError("No model is available. Call optimize or fit first.")
-        if not hasattr(self._best_model, "predict_proba"):
-            raise RuntimeError("The fitted model does not expose predict_proba.")
+        model = self.get_best_model()
         if self._enable_CUDA:
             X = self._port_X_to_cuda(X)
         try:
-            return self._best_model.predict_proba(X)
+            return model.predict_proba(X)
         except AttributeError as exc:
             raise RuntimeError("The fitted model does not expose predict_proba.") from exc
 
     def get_best_model(self):
         if self._best_model is None:
-            raise RuntimeError("No best model found. Run optimize or fit first.")
+            raise RuntimeError("No model is available. Call optimize or fit first.")
         return self._best_model
 
     def get_best_params(self):
@@ -511,15 +500,11 @@ class BaseModel(ABC):
         return self._study
 
     def final_estimator(self, model=None):
-        model = model or self._best_model
-        if model is None:
-            raise RuntimeError("No model is available.")
+        model = model or self.get_best_model()
         return model.named_steps["model"] if hasattr(model, "named_steps") and "model" in model.named_steps else model
 
     def transform_features(self, X, model=None):
-        model = model or self._best_model
-        if model is None:
-            raise RuntimeError("No model is available.")
+        model = model or self.get_best_model()
         if hasattr(model, "steps") and len(model.steps) > 1:
             transformed = X
             for _, step in model.steps[:-1]:
@@ -571,29 +556,79 @@ class BaseModel(ABC):
         plot_slice(study).show()
 
     def eval_model(self, X_test, y_test):
-        if self._best_model is None:
-            raise RuntimeError("No model is available. Call optimize or fit first.")
+        self.get_best_model()
         if self._enable_CUDA:
             raise RuntimeError("eval_model uses CPU visualization tooling; use evaluate() in CUDA mode.")
         if self._mode == "Classifier":
             return self._eval_classifier(X_test, y_test)
-        if self._mode == "Regressor":
-            return self._eval_regressor(X_test, y_test)
-        raise RuntimeError(f"Unsupported mode '{self._mode}' for evaluation.")
+        return self._eval_regressor(X_test, y_test)
 
     def evaluate(self, X_test, y_test):
-        if self._best_model is None:
-            raise RuntimeError("No model is available. Call optimize or fit first.")
+        self.get_best_model()
         if self._mode == "Classifier":
             return self._classification_metrics(X_test, y_test)
-        if self._mode == "Regressor":
-            return self._regression_metrics(X_test, y_test)
-        raise RuntimeError(f"Unsupported mode '{self._mode}' for evaluation.")
+        return self._regression_metrics(X_test, y_test)
+
+    def explain_model(self, **options):
+        """Plot what drives the fitted model and return the numbers behind the plot."""
+        self.get_best_model()
+        if self._enable_CUDA:
+            raise RuntimeError("Explanations run on the CPU; train with supports_cuda=False to get one.")
+        return self._explain(**options)
+
+    def _explain(self, sample_fraction=1.0, max_samples=None, n_repeats=10):
+        """Permutation importance, which works for any model."""
+        import matplotlib.pyplot as plt
+        import pandas as pd
+        from sklearn.inspection import permutation_importance
+
+        X, y = self._importance_sample(sample_fraction, max_samples)
+        self._ensure_score_spec()
+        measured = permutation_importance(
+            self._best_model, X, y,
+            scoring=self._score_spec.cv_scorer, n_repeats=n_repeats, random_state=42, n_jobs=self.n_jobs,
+        )
+        importances = pd.DataFrame({
+            "Feature": self.input_feature_names(X),
+            "Importance_Mean": measured.importances_mean,
+            "Importance_Std": measured.importances_std,
+        }).sort_values("Importance_Mean", ascending=False)
+
+        plt.figure(figsize=(10, 6))
+        plt.barh(importances["Feature"], importances["Importance_Mean"], xerr=importances["Importance_Std"])
+        plt.gca().invert_yaxis()  # Most important on top.
+        plt.title("Permutation Importance")
+        plt.xlabel("Decrease in model score")
+        plt.tight_layout()
+        plt.show()
+        return importances
+
+    def _importance_sample(self, fraction, max_samples):
+        from sklearn.utils import resample
+
+        X, y = self.train_X, self.train_y
+        wanted = max(1, min(max_samples or len(X), int(np.ceil(len(X) * fraction))))
+        if wanted >= len(X):
+            return X, y
+        stratify = self._stratify_target(y)
+        if stratify is not None and wanted < len(np.unique(y)):
+            stratify = None
+        return resample(X, y, n_samples=wanted, random_state=42, stratify=stratify)
+
+    def _explain_with_shap(self):
+        """SHAP values, for tree models."""
+        import shap
+
+        X = self.transform_features(self.train_X)
+        values = shap.TreeExplainer(self.final_estimator()).shap_values(X, check_additivity=False)
+        shap.summary_plot(values, X)
+        shap.dependence_plot(0, values, X)
+        return values
 
     def _make_score_spec(self, loss, direction=None, response=None):
         if callable(loss):
             self._validate_metric_callable(loss)
-            normalized_direction = self._normalize_score_direction(direction or "minimize")
+            normalized_direction = normalize_direction(direction or "minimize")
             normalized_response = self._normalize_score_response(response)
             name = getattr(loss, "__name__", "custom_score")
             if normalized_response == "score" and self._mode != "Classifier":
@@ -659,10 +694,6 @@ class BaseModel(ABC):
                     f"Available scorer names: {available}. Legacy 'f1' means weighted F1."
                 ) from exc
             direction_from_scorer = "maximize" if sklearn_scorer._sign > 0 else "minimize"
-            if direction is not None and self._normalize_score_direction(direction) != direction_from_scorer:
-                raise ValueError(
-                    f"Metric/scorer '{loss}' requires direction='{direction_from_scorer}'."
-                )
             spec = ScoreSpec(
                 name=key,
                 metric=sklearn_scorer._score_func,
@@ -670,12 +701,8 @@ class BaseModel(ABC):
                 cv_scorer=sklearn_scorer,
                 estimator_scorer=sklearn_scorer,
             )
-        if direction is not None:
-            requested_direction = self._normalize_score_direction(direction)
-            if requested_direction != spec.direction:
-                raise ValueError(
-                    f"Metric/scorer '{loss}' requires direction='{spec.direction}'."
-                )
+        if direction is not None and normalize_direction(direction) != spec.direction:
+            raise ValueError(f"Metric/scorer '{loss}' requires direction='{spec.direction}'.")
         if response is not None:
             spec.response = self._normalize_score_response(response)
         return spec
@@ -716,14 +743,6 @@ class BaseModel(ABC):
                 "Custom metric/loss callables should accept y_true and y_pred. "
                 "Use keyword defaults or a closure for extra configuration."
             )
-
-    def _normalize_score_direction(self, direction):
-        key = str(direction).strip().lower()
-        if key in {"max", "maximize", "higher", "higher_is_better"}:
-            return "maximize"
-        if key in {"min", "minimize", "lower", "lower_is_better"}:
-            return "minimize"
-        raise ValueError("direction must be 'maximize' or 'minimize'.")
 
     def _normalize_score_response(self, response):
         if response is None:
@@ -832,12 +851,10 @@ class BaseModel(ABC):
         steps = [(
             "imputer",
             DataFrameImputer(
-                categorical_as_category=(
-                    self._model_supports_categoricals() and not self._smote_enabled
-                )
+                categorical_as_category=self.handles_categories and not self._smote_enabled
             ),
         )]
-        if not self._model_supports_categoricals() or self._smote_enabled:
+        if not self.handles_categories or self._smote_enabled:
             steps.append(("encoder", DummyEncoder()))
         if self._smote_enabled:
             from imblearn.over_sampling import SMOTE
@@ -885,39 +902,15 @@ class BaseModel(ABC):
 
     def _score_estimator(self, model, X, y):
         if self._score_spec.estimator_scorer is not None:
-            signed_value = float(self._score_spec.estimator_scorer(model, X, y))
-            value = -signed_value if self._score_spec.direction == "minimize" else signed_value
-            if not np.isfinite(value):
-                raise ValueError(f"Scorer '{self._score_spec.name}' returned a non-finite value: {value}.")
-            return value
-        if self._score_spec.response == "score":
-            y_pred = None
-            if hasattr(model, "predict_proba"):
-                try:
-                    y_pred = model.predict_proba(X)
-                except AttributeError:
-                    y_pred = None
-            if y_pred is not None:
-                if getattr(y_pred, "ndim", 1) == 2 and y_pred.shape[1] == 2:
-                    y_pred = y_pred[:, 1]
-            elif hasattr(model, "decision_function"):
-                try:
-                    y_pred = model.decision_function(X)
-                except AttributeError as exc:
-                    raise RuntimeError("Selected score needs predict_proba or decision_function.") from exc
-            else:
-                raise RuntimeError("Selected score needs predict_proba or decision_function.")
-        else:
-            y_pred = model.predict(X)
+            value = finite_score(self._score_spec.name, self._score_spec.estimator_scorer(model, X, y))
+            return -value if self._score_spec.direction == "minimize" else value
 
-        if self._enable_CUDA and self._mode == "Classifier" and self._score_spec.response != "score":
+        uses_scores = self._score_spec.response == "score"
+        y_pred = prediction_scores(model, X) if uses_scores else model.predict(X)
+        if self._enable_CUDA and self._mode == "Classifier" and not uses_scores:
             y = self._decode_target_output(y)
             y_pred = self._decode_target_output(y_pred)
-
-        value = float(self._score_spec.metric(self._as_metric_array(y), self._as_metric_array(y_pred)))
-        if not np.isfinite(value):
-            raise ValueError(f"Scorer '{self._score_spec.name}' returned a non-finite value: {value}.")
-        return value
+        return finite_score(self._score_spec.name, self._score_spec.metric(as_array(y), as_array(y_pred)))
 
     def _check_imbalance_and_prompt(self, y):
         if self._mode != "Classifier":
@@ -953,13 +946,10 @@ class BaseModel(ABC):
     def _classification_metrics(self, X_test, y_test):
         if self._enable_CUDA:
             X_test, y_test = self._port_data_to_cuda(X_test, y_test)
-            y_pred = self._best_model.predict(X_test)
-        else:
-            y_pred = self.predict(X_test)
-        y_test_metric = self._as_metric_array(y_test)
-        y_pred_metric = self._as_metric_array(y_pred)
+        y_test_metric = as_array(y_test)
+        y_pred_metric = as_array(self._best_model.predict(X_test))
         classes = getattr(self._best_model, "classes_", np.unique(y_test_metric))
-        classes = self._as_metric_array(classes)
+        classes = as_array(classes)
         per_class = precision_recall_fscore_support(
             y_test_metric, y_pred_metric, labels=classes, average=None, zero_division=0
         )
@@ -990,7 +980,7 @@ class BaseModel(ABC):
                     y_score = None
                 if y_score is None:
                     return metrics
-                y_score = self._as_metric_array(y_score)
+                y_score = as_array(y_score)
                 if getattr(y_score, "ndim", 1) == 2 and y_score.shape[1] == 2:
                     metrics["positive_class"] = str(classes[1])
                     binary_true = (y_test_metric == classes[1]).astype(int)
@@ -1017,11 +1007,8 @@ class BaseModel(ABC):
     def _regression_metrics(self, X_test, y_test):
         if self._enable_CUDA:
             X_test, y_test = self._port_data_to_cuda(X_test, y_test)
-            y_pred = self._best_model.predict(X_test)
-        else:
-            y_pred = self.predict(X_test)
-        y_test_metric = self._as_metric_array(y_test)
-        y_pred_metric = self._as_metric_array(y_pred)
+        y_test_metric = as_array(y_test)
+        y_pred_metric = as_array(self._best_model.predict(X_test))
         mse = float(mean_squared_error(y_test_metric, y_pred_metric))
         return {
             "mae": float(mean_absolute_error(y_test_metric, y_pred_metric)),
@@ -1029,10 +1016,6 @@ class BaseModel(ABC):
             "rmse": float(np.sqrt(mse)),
             "r2": float(r2_score(y_test_metric, y_pred_metric)),
         }
-
-    def _model_supports_categoricals(self):
-        model_name = self._model.__class__.__name__.lower()
-        return any(name in model_name for name in ("xgb", "lgbm", "lightgbm"))
 
     def _port_data_to_cuda(self, X, y, fit=False):
         return self._port_X_to_cuda(X, fit=fit), self._port_y_to_cuda(y, fit=fit)
@@ -1100,12 +1083,9 @@ class BaseModel(ABC):
             values = cudf.Series(values)
         return values.astype("int32").map(self._cuda_inverse_target_map)
 
-    def _as_metric_array(self, values):
-        if hasattr(values, "to_numpy"):
-            values = values.to_numpy()
-        if hasattr(values, "get"):
-            values = values.get()
-        return np.asarray(values)
+    def _library(self, name):
+        """The scikit-learn module, or its cuML twin on a GPU."""
+        return import_module(f"{'cuml' if self._enable_CUDA else 'sklearn'}.{name}")
 
     def _cuda_scaler(self):
         try:

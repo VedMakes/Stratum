@@ -3,7 +3,6 @@ from __future__ import annotations
 import csv
 import difflib
 import io
-import json
 import os
 from pathlib import Path
 from typing import Any
@@ -28,10 +27,22 @@ def _detect_csv_delimiter(sample: str) -> str:
         raise
 
 
+def _blank_cells_to_missing(df: pd.DataFrame) -> pd.DataFrame:
+    """Number columns whose empty cells hold spaces load as text; read them as numbers."""
+    for name in df.columns[[not pd.api.types.is_numeric_dtype(dtype) for dtype in df.dtypes]]:
+        text = df[name].astype("string").str.strip()
+        blank = text.eq("").fillna(False)
+        if blank.any() and not blank.all():
+            numbers = pd.to_numeric(text.mask(blank), errors="coerce")
+            if numbers.notna().sum() == text.mask(blank).notna().sum() > 0:
+                df[name] = numbers.astype(float)
+    return df
+
+
 def _read_text_table(path: Path, **encoding) -> pd.DataFrame:
     with path.open("r", newline="", encoding=encoding["encoding"], errors=encoding["encoding_errors"]) as source:
         delimiter = _detect_csv_delimiter(source.read(65536))
-    return pd.read_csv(path, sep=delimiter, **encoding)
+    return _blank_cells_to_missing(pd.read_csv(path, sep=delimiter, **encoding))
 
 
 def load_csv(file: str, target: str | None = None) -> tuple[pd.DataFrame | None, dict | None]:

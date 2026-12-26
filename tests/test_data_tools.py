@@ -129,7 +129,7 @@ def test_predefined_split_rejects_duplicate_rows_across_partitions(tmp_path):
 
 
 def test_repeated_splits_keep_prior_artifacts_usable(binary_csv):
-    from stratum.tools.tool_train import _load_saved_split
+    from stratum.tools.split_common import _load_saved_split
 
     first = run_split(str(binary_csv), "target", mode="stratified", seed=1)
     second = run_split(str(binary_csv), "target", mode="stratified", seed=2)

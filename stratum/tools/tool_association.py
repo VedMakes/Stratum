@@ -4,22 +4,17 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy.stats import chi2_contingency, mannwhitneyu
+from scipy.stats import mannwhitneyu
+from scipy.stats.contingency import expected_freq
 
+from ..columns import is_number
+from ..data.drift import chi2_effect
 from ..common import json_safe, load_csv
 from ..session import ensure_session, log_event, save_artifact
 
 
 MAX_FEATURES = 10
 MAX_CATEGORIES = 20
-
-
-def _cramers_v(table: np.ndarray) -> float:
-    n = int(table.sum())
-    if n == 0 or min(table.shape) < 2:
-        return 0.0
-    chi2 = chi2_contingency(table, correction=False)[0]
-    return float(np.sqrt(chi2 / (n * (min(table.shape) - 1))))
 
 
 def _bh_adjust(p_values: list[float | None]) -> list[float | None]:
@@ -115,8 +110,7 @@ def _categorical_result(feature: pd.Series, positive: pd.Series,
     if len(levels) == 1:
         effect, p_value, ci = 0.0, 1.0, [0.0, 0.0]
     else:
-        effect = _cramers_v(table)
-        p_value = float(chi2_contingency(table, correction=False)[1])
+        _, p_value, effect = chi2_effect(table, correction=False)
         paired = np.column_stack([x, y.astype(int)])
 
         def statistic(sample: np.ndarray) -> float:
@@ -129,10 +123,10 @@ def _categorical_result(feature: pd.Series, positive: pd.Series,
                 [np.sum((sampled_x == level) & ~sampled_y), np.sum((sampled_x == level) & sampled_y)]
                 for level in sampled_levels
             ])
-            return _cramers_v(sampled_table)
+            return chi2_effect(sampled_table, correction=False)[2] if len(sampled_levels) > 1 else 0.0
 
         ci = _bootstrap_ci(paired, statistic, rng, bootstrap_samples)
-        expected = chi2_contingency(table, correction=False)[3]
+        expected = expected_freq(table)
         if (expected < 5).any():
             warnings.append("Some expected contingency counts are below 5; the chi-square p-value may be unreliable.")
         if min(np.bincount(y.astype(int), minlength=2)) < 10:
@@ -210,7 +204,7 @@ def run_association(
     positive = positive_mask
     results = []
     for name in features:
-        if pd.api.types.is_numeric_dtype(df[name]) and not pd.api.types.is_bool_dtype(df[name]):
+        if is_number(df[name]):
             stats, warnings = _numeric_result(df[name], positive, rng, bootstrap_samples)
             analysis = "numeric_vs_binary_outcome"
         else:

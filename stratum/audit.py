@@ -2,11 +2,19 @@ from __future__ import annotations
 
 import pandas as pd
 
-from .columns import id_evidence
+from .columns import id_evidence, name_words
 from .data.profiler import detect_datetime_columns, profile_target_relationship
 from .ml.policy import infer_task as infer_model_task
 
-LEAK_NAMES = ("date", "time", "paid", "received", "completed", "final", "result", "outcome", "after", "post", "end_")
+LEAK_WORDS = {
+    "date", "datetime", "time", "timestamp", "paid", "received", "completed", "final", "result", "results",
+    "outcome", "after", "post", "end",
+}
+
+
+def sounds_post_outcome(name: str) -> bool:
+    """Whole words only, so postcode and lifetime_value are not suspected."""
+    return not LEAK_WORDS.isdisjoint(name_words(name))
 
 
 def infer_task(target: pd.Series) -> str:
@@ -44,7 +52,7 @@ def inspect_dataframe(df: pd.DataFrame, target: str) -> tuple[list[dict], dict]:
         correlation = float(relationship.get("abs_statistic") or 0.0)
         threshold = .95 if task == "regression" else .85
         medium = .70
-        name_signal = any(signal in col.lower() for signal in LEAK_NAMES)
+        name_signal = sounds_post_outcome(col)
         if correlation > threshold or (task != "regression" and correlation >= medium) or (
             name_signal and correlation > .5
         ):

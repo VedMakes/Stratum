@@ -7,7 +7,7 @@ from ..data.splitter import file_sha256
 
 
 # Raise this when the audit can find something new, so files audited earlier are checked again.
-AUDIT_RULES = 2
+AUDIT_RULES = 4
 
 
 def saved_audits(sid: str, file: str, target: str) -> list[dict]:

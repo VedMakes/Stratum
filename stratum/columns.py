@@ -8,13 +8,18 @@ import pandas as pd
 
 from .common import load_csv
 
-ID_PATTERN = re.compile(r"(^id$|_id$|uuid|(^|_)key$|(^|_)index$|(^|_)idx$|no\.?$)", re.I)
+ID_WORDS = {"id", "key", "index", "idx", "no"}
+
+
+def is_number(values: pd.Series) -> bool:
+    """True for measurements and counts. pandas also calls True/False numeric; here it is a category."""
+    return pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values)
 
 
 def parse_times(values: pd.Series) -> pd.Series:
     """Read dates in whichever order (ISO, month first, day first) fits the whole column; failures become NaT.
 
-    shortcut: if no day is above 12 the order cannot be known and month first is assumed,
+    shortcut: if no day is above 12 the order cannot be known and month first is assumed (`inspect` says so),
     until users can state the format.
     """
     text = not (pd.api.types.is_numeric_dtype(values) or pd.api.types.is_datetime64_any_dtype(values))
@@ -28,6 +33,17 @@ def parse_times(values: pd.Series) -> pd.Series:
         if best.notna().sum() == values.notna().sum():
             break
     return best.dt.tz_convert(None)
+
+
+def unclear_date_order(values: pd.Series) -> bool:
+    """True when every date reads equally well day first and month first, such as 03/04/2024."""
+    if pd.api.types.is_numeric_dtype(values) or pd.api.types.is_datetime64_any_dtype(values):
+        return False
+    parts = values.dropna().astype(str).str.extract(r"^\s*(\d{1,2})[/.-](\d{1,2})[/.-]\d{2,4}\b")
+    if parts.empty or parts.isna().any(axis=None):
+        return False
+    parts = parts.astype(int)
+    return bool((parts <= 12).all(axis=None) and (parts[0] != parts[1]).any())
 
 
 def is_datetime_column(values: pd.Series) -> bool:
@@ -61,6 +77,16 @@ def _is_row_counter(values: pd.Series) -> bool:
     return bool((steps > 0).all() and (steps == 1).mean() > .9)
 
 
+def name_words(name: str) -> list[str]:
+    """The lower-case words of a column name: "PaidDate" and "paid_date" are both paid, date."""
+    return re.findall(r"[a-z]+", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(name)).lower())
+
+
+def has_id_name(name: str) -> bool:
+    words = name_words(name)
+    return bool(words) and (words[-1] in ID_WORDS or "uuid" in words)
+
+
 def id_evidence(name: str, values: pd.Series) -> tuple[float, str] | None:
     """(confidence, reason) when a column identifies rows instead of describing them."""
     unique_ratio = values.nunique(dropna=True) / max(len(values), 1)
@@ -69,7 +95,7 @@ def id_evidence(name: str, values: pd.Series) -> tuple[float, str] | None:
     if _mostly_distinct_text(values):
         known = values.dropna()
         return .95, f"Text with {known.nunique():,} different values in {len(known):,} filled rows."
-    if ID_PATTERN.search(str(name)):
+    if has_id_name(name):
         return min(1.0, .7 + .3 * unique_ratio), f"ID-like name with {unique_ratio:.1%} unique values."
     return None
 
@@ -81,7 +107,7 @@ def target_problem(name: str, values: pd.Series) -> str | None:
         return f"Target column '{name}' is empty."
     if known.nunique() < 2:
         return f"Target column '{name}' has the same value on every row, so there is nothing to predict."
-    if _mostly_distinct_text(values) or (ID_PATTERN.search(str(name)) and _is_row_counter(values)):
+    if _mostly_distinct_text(values) or (has_id_name(name) and _is_row_counter(values)):
         return (
             f"Target column '{name}' has a different value on almost every row, like a name or an ID, "
             "so it cannot be predicted. Choose the column that holds the outcome."

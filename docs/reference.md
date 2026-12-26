@@ -63,8 +63,10 @@ install when its dependency is missing.
 
 ## CLI Quickstart
 
-`stratum inspect` and `stratum train` print plain text in a terminal and JSON
-when piped or given `--json`; other commands always print JSON. `train` also
+`inspect`, `learn`, `train`, `validate`, `predict`, `export` and `report` print
+plain text in a terminal and JSON when piped or given `--json`; other commands
+always print JSON. `learn FILE --target COLUMN` compares quick random forests
+with and without each problem `inspect` found, on at most 2,000 rows. `train` also
 accepts `--time-col` or `--group-col` to create the matching split itself, and
 `--keep-feature` to use a flagged column after you have checked it. The steps
 below do the same work one command at a time.

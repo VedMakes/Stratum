@@ -9,16 +9,28 @@ from pathlib import Path
 from .integrations.mlflow_tracing import trace_operation
 
 
+START = """Catch the mistakes that make a model look better than it is, and see why.
+
+  stratum inspect YOUR_DATA.csv   check your data; it gives you the next command to run
+  stratum learn                   see the common traps on made-up data
+
+All commands: stratum --help"""
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="stratum",
-        description="Profile, audit, split, train, validate, report, and inspect local ML workflows.",
+        description="Catch the mistakes that make a model look better than it is, and see why.",
     )
     commands = parser.add_subparsers(dest="command")
 
     inspect = commands.add_parser("inspect", help="Start here: the main risk in a CSV and the next command to run.")
     inspect.add_argument("file")
     inspect.add_argument("--target", help="Column to predict.")
+
+    learn = commands.add_parser("learn", help="See what each common trap does to a score, in seconds.")
+    learn.add_argument("what", nargs="?", metavar="TOPIC_OR_FILE", help="Leave empty to list the topics.")
+    learn.add_argument("--target", help="Column to predict, when you give your own file.")
 
     profile = commands.add_parser("profile", help="Profile a local CSV and save its data contract.")
     profile.add_argument("file")
@@ -83,14 +95,14 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument("--params", help="JSON object of fixed model parameters; alone, fits without tuning")
 
     validate = commands.add_parser("validate", help="Evaluate a saved model on labeled CSV data.")
-    validate.add_argument("model_id")
-    validate.add_argument("file")
+    validate.add_argument("model_id", help="The run_... name printed by train.")
+    validate.add_argument("file", help="CSV with the same columns, including the true answers.")
     validate.add_argument("--target")
     validate.add_argument("--sid")
 
     predict = commands.add_parser("predict", help="Score new rows with a saved model.")
-    predict.add_argument("model_id")
-    predict.add_argument("file")
+    predict.add_argument("model_id", help="The run_... name printed by train.")
+    predict.add_argument("file", help="CSV with the same columns; the answers can be missing.")
     predict.add_argument("--output", help="CSV file for all scored rows.")
     predict.add_argument("--positive-label")
     predict.add_argument("--threshold", type=float)
@@ -176,6 +188,10 @@ def _execute(args: argparse.Namespace) -> dict:
         from .first_look import run_inspect
 
         return run_inspect(args.file, target=args.target)
+    if args.command == "learn":
+        from .learn import run_learn
+
+        return run_learn(args.what, target=args.target)
     if args.command == "profile":
         from .data.profiler import run_profile
 
@@ -304,13 +320,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     if args.command is None:
-        parser.print_help()
-        print("\nStart here:\n  stratum inspect YOUR_DATA.csv")
+        print(START)
         return 0
     args.argv = argv
     readable = not args.json and sys.stdout.isatty()
     if args.command == "train" and readable:
         print("Training... this can take a few minutes.", file=sys.stderr)
+    if args.command == "learn" and args.what and readable:
+        print("Measuring...", file=sys.stderr)
     try:
         with trace_operation(f"cli.{args.command}", vars(args)) as trace:
             result = _execute(args)

@@ -57,7 +57,7 @@ def run_capabilities(
         "model": name if model else None,
         "task": registry.normalize_task(task),
         "metric": wrapper._score_spec.name if metric is not None else None,
-        "metric_direction": wrapper._score_direction if metric is not None else None,
+        "metric_direction": wrapper._score_spec.direction if metric is not None else None,
         "tuned_parameters": sorted(set(wrapper.param_search_space) - set(params or {}))
         if model and (params is None or space is not None) else [],
         "fixed_parameters": params or {},

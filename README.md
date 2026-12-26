@@ -46,13 +46,40 @@ Next:
   stratum train examples/churn.csv --target churn --exclude-feature support_calls
 ```
 
-**2. Run the command it suggests.** You get the model's score next to a simple
-guess, reasons to be careful, and the next commands with their IDs filled in.
+**2. Run the command it suggests.** You get the score next to a simple guess,
+reasons to be careful, and the next commands with their IDs filled in:
 
-**3. Use the result.** Those commands write a report, score new rows, or export
-a Python script that repeats the same split and training.
+```text
+Result: Better than guessing.
+  Tested on 80 rows the model did not train on.
+  accuracy (share of rows it gets right; higher is better): model 0.775, simple guess 0.650.
+```
+
+**3. Use the result.** Those commands check the model on more labeled rows,
+write a report, score new rows, or export a Python script that repeats the same
+split and training.
 
 The example has 400 made-up customers, so its scores mean nothing beyond the demo.
+
+## Learn The Traps
+
+`stratum learn` lists five common mistakes. Each lesson takes a few seconds and
+measures the damage on made-up data:
+
+```bash
+stratum learn groups
+```
+
+```text
+Predict illness for 60 patients with 10 visits each. Nothing measured here is related to the illness.
+
+Does it work for a new `patient`?
+  Same `patient` can be in training and test  0.977
+  Every tested `patient` is new               0.437
+```
+
+To measure the traps in your own file, use
+`stratum learn YOUR_DATA.csv --target COLUMN`.
 
 ## Use It With An AI Agent
 

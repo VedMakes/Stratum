@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import shlex
 
-from .columns import ID_PATTERN, load_labeled
+from .columns import has_id_name, load_labeled, unclear_date_order
 from .common import load_csv
 from .data.profiler import run_profile
-from .session import find_reusable_session, get_flags, resolve_flag
+from .learn import render_learn
+from .plain import METRIC_WORDS
+from .session import find_reusable_session, get_flags, get_run, resolve_flag
 from .tools.tool_audit import run_audit, saved_audits
 
 BLOCKING_CONFIDENCE = .85  # stratum_train refuses unreviewed leakage/ID columns from here up.
@@ -91,14 +93,21 @@ def run_inspect(file: str, target: str | None = None) -> dict:
         RISK_ORDER.index(flag["flag_type"]), -flag["confidence"],
     ))
     risks = [_explain(flag, target) for flag in flags]
+    notes += [
+        f"Check: dates in `{name}` could be day first or month first. Stratum reads them month first; if that is "
+        "wrong, save them as YYYY-MM-DD."
+        for name in (flag["column_name"] for flag in flags if flag["flag_type"] == "temporal")
+        if unclear_date_order(df[name])
+    ]
 
     time_col = next((flag["column_name"] for flag in flags if flag["flag_type"] == "temporal"), None)
     # An ID that repeats marks rows that belong together, so they must not straddle the split.
-    group_col = None if time_col else next((
+    repeating = next((
         str(name) for name in df.columns
-        if name != target and ID_PATTERN.search(str(name)) and not df[name].isna().any()
+        if name not in {target, time_col} and has_id_name(name) and not df[name].isna().any()
         and 2 <= df[name].nunique() < len(df)
     ), None)
+    group_col = None if time_col else repeating  # train splits by one or the other
     excluded = dict.fromkeys(
         flag["column_name"] for flag in flags
         if flag["flag_type"] in {"leakage", "id_col"} and flag["confidence"] >= BLOCKING_CONFIDENCE
@@ -118,7 +127,9 @@ def run_inspect(file: str, target: str | None = None) -> dict:
     return {
         **result, "risks": risks,
         "question": risks[0]["question"] if risks else None,
-        "excluded_features": list(excluded),
+        "excluded_features": list(excluded), "time_col": time_col, "group_col": repeating,
+        "learn_command": _command("learn", file, "--target", target)
+        if repeating or any(item["type"] != "null_pattern" for item in risks) else None,
         "next_command": _command(*command),
     }
 
@@ -165,6 +176,8 @@ def render_inspect(result: dict) -> str:
             "This leaves out: " + ", ".join(result["excluded_features"])
             + ". To use a flagged column anyway, swap its --exclude-feature for --keep-feature."
         )
+    if result.get("learn_command"):
+        lines += ["", "See what this does to your score:", f"  {result['learn_command']}"]
     return "\n".join(lines)
 
 
@@ -191,6 +204,7 @@ def render_train(result: dict, args) -> str:
     report = _command("report", "--sid", result["sid"], "--format", "html", "--output", "report.html")
     if summary["beats_guessing"]:
         lines += [
+            f"  {_command('validate', result['model_id'])} LABELED_ROWS.csv",
             f"  {report}",
             f"  {_command('predict', result['model_id'])} NEW_ROWS.csv --output predictions.csv",
             f"  {_command('export', result['model_id'], '--output', 'retrain.py')}",
@@ -211,6 +225,24 @@ def render_predict(result: dict, args) -> str:
         return "\n".join([*lines, f"Saved every row to {result['output_path']}"])
     lines += [f"  row {row['row_index'] + 1}: {row['prediction']}" for row in result["predictions"][:10]]
     return "\n".join([*lines, "Add --output predictions.csv to save every row."])
+
+
+def render_validate(result: dict, args) -> str:
+    lines = [f"Checked {result['model_id']} on {result['rows_evaluated']:,} rows."]
+    comparison = ((get_run(result["model_id"]) or {}).get("evaluation") or {}).get("comparison") or {}
+    metric = comparison.get("metric")
+    now, before = result["metrics"].get(metric), comparison.get("model_score")
+    if now is None or before is None:
+        shown = {name: value for name, value in result["metrics"].items() if isinstance(value, float)}
+        return "\n".join([*lines, *(f"  {name}: {value:.3f}" for name, value in shown.items())])
+    words = METRIC_WORDS.get(metric)
+    worse = (before - now if comparison.get("direction") != "minimize" else now - before) > .1 * abs(before)
+    lines.append(f"  {metric}{f' ({words})' if words else ''}: {now:.3f} here, {before:.3f} when it was trained.")
+    lines.append(
+        "  Clearly worse than in training: these rows differ from the ones it learned from, or the first score was too good."
+        if worse else "  In line with training. This only counts if the model has never seen these rows."
+    )
+    return "\n".join(lines)
 
 
 def render_export(result: dict, args) -> str:
@@ -235,7 +267,8 @@ def render_report(result: dict, args) -> str:
 
 RENDERERS = {
     "inspect": lambda result, args: render_inspect(result), "train": render_train, "predict": render_predict,
-    "export": render_export, "report": render_report,
+    "export": render_export, "report": render_report, "validate": render_validate,
+    "learn": lambda result, args: render_learn(result),
 }
 
 

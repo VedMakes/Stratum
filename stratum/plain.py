@@ -5,6 +5,16 @@ FEW_TEST_ROWS = 30
 # Scores that are shares of rows, so chance alone moves them by up to about 1 / sqrt(test rows).
 SHARE_METRICS = ("accuracy", "f1", "precision", "recall", "roc_auc")
 
+METRIC_WORDS = {
+    "accuracy": "share of rows it gets right",
+    "balanced_accuracy": "average share it gets right in each class; guessing gives 1 / number of classes",
+    "roc_auc": "how well it ranks yes above no; 0.5 is guessing",
+    "f1_weighted": "balance of catching cases and avoiding false alarms",
+    "r2": "1 is perfect, 0 is guessing the average",
+    "rmse": "typical miss in the target's own units, counting big misses more",
+    "mae": "average miss in the target's own units",
+}
+
 
 def training_summary(run: dict) -> dict:
     """`run` is a training result or a saved run; both carry evaluation, split_metadata and top_features."""
@@ -28,9 +38,10 @@ def training_summary(run: dict) -> dict:
             else "Better than guessing."
         )
         # Runs saved by older versions did not record a direction.
-        better = {"maximize": " (higher is better)", "minimize": " (lower is better)"}.get(comparison.get("direction"), "")
+        better = {"maximize": "higher is better", "minimize": "lower is better"}.get(comparison.get("direction"))
+        notes = "; ".join(filter(None, (METRIC_WORDS.get(comparison["metric"]), better)))
         why.append(
-            f"{comparison['metric']}{better}: model {comparison['model_score']:.3f}, "
+            f"{comparison['metric']}{f' ({notes})' if notes else ''}: model {comparison['model_score']:.3f}, "
             f"simple guess {comparison['baseline_score']:.3f}."
         )
     top = [str(item["name"]) for item in (run.get("top_features") or [])[:3]]

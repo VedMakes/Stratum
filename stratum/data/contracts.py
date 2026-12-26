@@ -4,7 +4,7 @@ import math
 
 import pandas as pd
 
-from ..columns import is_datetime_column, parse_times
+from ..columns import is_datetime_column, is_number, parse_times
 from ..privacy import PII_RE
 
 
@@ -31,7 +31,7 @@ def build_data_contract(
             "n_unique": int(series.nunique(dropna=True)),
             "is_datetime": str(col) in datetime_cols or pd.api.types.is_datetime64_any_dtype(series),
         }
-        if pd.api.types.is_numeric_dtype(series):
+        if is_number(series):
             clean = pd.to_numeric(series, errors="coerce").dropna()
             item["numeric"] = {
                 "min": float(clean.min()) if len(clean) else None,
@@ -132,7 +132,7 @@ def compare_to_contract(
                 ))
 
         numeric = spec.get("numeric")
-        if numeric and pd.api.types.is_numeric_dtype(series):
+        if numeric and is_number(series):
             clean = pd.to_numeric(series, errors="coerce").dropna()
             if len(clean):
                 expected_min, expected_max = numeric.get("min"), numeric.get("max")

@@ -28,6 +28,7 @@ from ..session import (
     save_provider_execution, save_provider_health,
 )
 from ..common import json_safe, load_csv, stratum_home
+from .split_common import _find_split_manifest, _load_saved_split, _ordered_time_values
 
 
 def _health(
@@ -99,8 +100,6 @@ _PROVIDER_API_CHECKS = {
 
 
 def _saved_split_integrity_error(sid: str, split_id: str, source_sha256: str) -> str | None:
-    from .tool_train import _find_split_manifest
-
     manifest = _find_split_manifest(sid, split_id)
     if manifest is None:
         return "The saved split manifest is unavailable."
@@ -283,7 +282,6 @@ def run_assurance_assess(
     from .tool_contamination import run_contamination
     from .tool_label_quality import run_label_quality
     from .tool_leakage_deep import run_leakage_deep
-    from .tool_train import _load_saved_split, _ordered_time_values
 
     source = Path(file).expanduser().resolve()
     df, error = load_csv(str(source))

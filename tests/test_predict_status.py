@@ -240,3 +240,10 @@ def test_status_uses_training_evaluation_baseline_for_single_run(tmp_path):
     report = run_report(sid=sid)
     assert report["baseline_score"] == .57
     assert report["baseline_source"] == "evaluation_baseline"
+
+
+def test_primary_metric_of_an_old_regression_run_keeps_its_own_direction():
+    from stratum.scoring import primary_metric
+
+    assert primary_metric({"task": "regression", "metrics": {"r2": .8}}) == ("r2", .8, "maximize")
+    assert primary_metric({"task": "regression", "metrics": {"r2": .8, "mae": 2}}) == ("mae", 2.0, "minimize")

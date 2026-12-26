@@ -51,20 +51,7 @@ class TrainingResult:
         try:
             return self.model.score(X, y)
         finally:
-            if previous is not None:
-                self.model._score_spec = previous
-                self.model._scorer = previous.metric
-                self.model._metric_func = previous.metric
-                self.model._cv_scorer = previous.cv_scorer
-                self.model._score_direction = previous.direction
-                self.model._score_needs_response = previous.response
-            else:
-                self.model._score_spec = None
-                self.model._scorer = None
-                self.model._metric_func = None
-                self.model._cv_scorer = None
-                self.model._score_direction = None
-                self.model._score_needs_response = None
+            self.model._score_spec = previous
 
     def evaluate(self, X, y):
         return self.model.evaluate(X, y)

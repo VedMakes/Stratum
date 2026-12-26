@@ -57,3 +57,16 @@ def test_no_audit_findings_do_not_claim_dataset_readiness(tmp_path, monkeypatch)
     assert result["summary"] == (
         "No configured audit findings detected. This does not establish experiment validity or data suitability."
     )
+
+
+def test_column_names_are_read_as_whole_words():
+    import pandas as pd
+
+    from stratum.audit import sounds_post_outcome
+    from stratum.columns import id_evidence
+
+    assert all(map(sounds_post_outcome, ("paid_date", "PaidDate", "end_status", "final_result")))
+    assert not any(map(sounds_post_outcome, ("postcode", "lifetime_value", "candidate", "weekend_rate")))
+    repeated = pd.Series([3, 1, 3, 2, 1, 2])
+    assert all(id_evidence(name, repeated) for name in ("customer_id", "CustomerId", "Invoice No."))
+    assert not any(id_evidence(name, repeated) for name in ("casino", "paid", "keyboard"))

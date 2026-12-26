@@ -1,23 +1,10 @@
 from __future__ import annotations
 
-import pandas as pd
 
-from ..audit import LEAK_NAMES
+from ..audit import sounds_post_outcome
 from ..common import json_safe, load_csv
-from ..data.profiler import detect_datetime_columns, profile_target_relationship
+from ..data.profiler import category_strength, detect_datetime_columns, profile_target_relationship
 from ..session import create_decision, ensure_session
-
-
-def _cramers_v_all_categories(x: pd.Series, y: pd.Series) -> float:
-    from scipy.stats import chi2_contingency
-    import numpy as np
-
-    table = pd.crosstab(x.astype(str), y.astype(str))
-    if table.empty or min(table.shape) <= 1:
-        return 0.0
-    chi2, _, _, _ = chi2_contingency(table)
-    n = table.sum().sum()
-    return float(np.sqrt(chi2 / (n * (min(table.shape) - 1)))) if n else 0.0
 
 
 def run_leakage_deep(
@@ -71,21 +58,21 @@ def run_leakage_deep(
             continue
         n_unique = df[col].nunique(dropna=True)
         if 20 < n_unique <= max(2000, len(df) // 2):
-            stat = _cramers_v_all_categories(df[col], y)
+            stat, method = category_strength(df[col], y)
             if stat >= .95:
                 flags.append({
                     "flag_type": "high_cardinality_target_encoding_smell",
                     "severity": "high",
                     "column": str(col),
-                    "cramers_v": round(stat, 6),
+                    "method": method,
+                    "statistic": round(stat, 6),
                     "reasoning": "High-cardinality categorical column is almost perfectly associated with the target.",
                 })
 
     for col in df.columns:
         if col == target:
             continue
-        lowered = str(col).lower()
-        if any(token in lowered for token in LEAK_NAMES):
+        if sounds_post_outcome(col):
             flag = {
                 "flag_type": "post_outcome_name_signal", "severity": "medium",
                 "column": str(col),

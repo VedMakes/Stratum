@@ -17,6 +17,7 @@ from ..data.splitter import file_sha256, frame_fingerprint
 from ..session import save_artifact
 from ..scoring import resolve_scorer
 from .eval_common import load_labeled_frame, load_run_model
+from .split_common import _load_saved_split, walk_forward
 
 
 def _scoring(task: str, metric: str | None, selection_metric: str | None = None) -> str:
@@ -72,8 +73,6 @@ def run_stability(
         split_id = split_metadata.get("split_id")
         if not split_id:
             return {"error": "Temporal stability requires the saved split ID."}
-        from .tool_train import _TimestampGroupedTimeSeriesSplit, _load_saved_split, _ordered_time_values
-
         train_df, _, _, split_error = _load_saved_split(
             file, target or run.get("target_col"), run["sid"], split_id
         )
@@ -83,16 +82,11 @@ def run_stability(
         if not temporal_time_col or temporal_time_col not in train_df.columns:
             return {"error": "The saved temporal validation column is absent from the training split."}
         try:
-            ordered_times = _ordered_time_values(train_df[temporal_time_col], temporal_time_col)
-            order = np.argsort(ordered_times.to_numpy(), kind="stable")
-            ordered_times = ordered_times.iloc[order].reset_index(drop=True)
             temporal_gap = validation_plan.get("gap_periods", 0)
+            grouped_time_splitter, order = walk_forward(train_df, temporal_time_col, folds, temporal_gap)
             df = train_df.iloc[order].reset_index(drop=True)
             X = df[list(run.get("feature_names") or [])].copy()
             y = df[target or run.get("target_col")].reset_index(drop=True)
-            grouped_time_splitter = _TimestampGroupedTimeSeriesSplit(
-                ordered_times, n_splits=folds, gap_periods=temporal_gap,
-            )
         except (KeyError, TypeError, ValueError) as exc:
             return {"error": f"Unable to honor the saved temporal validation plan: {type(exc).__name__}: {exc}"}
         if repeats > 1:

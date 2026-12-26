@@ -7,6 +7,9 @@ from sklearn.base import clone
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score
 
+from ..scoring import normalize_direction
+from .base_model import as_array
+
 
 @dataclass(frozen=True)
 class EnsembleCandidate:
@@ -56,7 +59,7 @@ class Ensemble:
         self.y_test = y_test
         self.scorer = loss_function or scorer
         self.scorer_name = getattr(self.scorer, "__name__", "custom_scorer")
-        self.score_direction = self._normalize_direction(
+        self.score_direction = normalize_direction(
             score_direction or ("minimize" if loss_function is not None else "maximize")
         )
         self.scorer_response = self._normalize_response(scorer_response)
@@ -89,7 +92,7 @@ class Ensemble:
     def set_loss_function(self, loss_function, direction="minimize", response="predict"):
         self.scorer = loss_function
         self.scorer_name = getattr(self.scorer, "__name__", "custom_loss")
-        self.score_direction = self._normalize_direction(direction)
+        self.score_direction = normalize_direction(direction)
         self.scorer_response = self._normalize_response(response)
         self._scorer_accepts_proba = self._callable_accepts("y_proba")
         self._validate_scorer()
@@ -264,7 +267,7 @@ class Ensemble:
         return meta
 
     def _hard_vote(self, models, X):
-        predictions = np.column_stack([self._as_numpy(self._predict_model(model, X)) for model in models])
+        predictions = np.column_stack([as_array(self._predict_model(model, X)) for model in models])
         voted = []
         for row in predictions:
             labels, counts = np.unique(row, return_counts=True)
@@ -286,7 +289,7 @@ class Ensemble:
 
     def _aligned_probabilities(self, model, X, classes):
         model_classes = self._model_classes(model, classes)
-        probs = self._as_numpy(self._predict_proba_model(model, X))
+        probs = as_array(self._predict_proba_model(model, X))
         frame = np.zeros((len(probs), len(classes)))
         for src_idx, label in enumerate(model_classes):
             matches = np.where(classes == label)[0]
@@ -306,7 +309,7 @@ class Ensemble:
         for model in models:
             model_classes = self._model_classes(model, None)
             if model_classes is not None:
-                labels.extend(list(self._as_numpy(model_classes)))
+                labels.extend(list(as_array(model_classes)))
         if labels:
             classes = []
             for label in labels:
@@ -357,7 +360,7 @@ class Ensemble:
                 "for example loss(y_true, y_pred, y_proba=None)."
             )
         if self.y_test is not None:
-            y_probe = self._as_numpy(self.y_test)
+            y_probe = as_array(self.y_test)
             y_pred_probe = y_probe.copy()
             y_proba_probe = None
             if self.scorer_response == "proba":
@@ -414,10 +417,10 @@ class Ensemble:
             return None
 
     def _score_predictions(self, y_true, y_pred, y_proba=None):
-        y_true = self._as_numpy(y_true)
-        y_pred = self._as_numpy(y_pred)
+        y_true = as_array(y_true)
+        y_pred = as_array(y_pred)
         if y_proba is not None:
-            y_proba = self._as_numpy(y_proba)
+            y_proba = as_array(y_proba)
 
         if self.scorer_response == "proba" or (self._scorer_accepts_proba and y_proba is not None):
             value = self._call_scorer_with_proba(y_true, y_pred, y_proba)
@@ -428,13 +431,6 @@ class Ensemble:
         if not np.isfinite(value):
             raise ValueError(f"Scorer '{self.scorer_name}' returned a non-finite value: {value}.")
         return value
-
-    def _as_numpy(self, values):
-        if hasattr(values, "to_numpy"):
-            values = values.to_numpy()
-        if hasattr(values, "get"):
-            values = values.get()
-        return np.asarray(values)
 
     def _callable_accepts(self, parameter_name):
         try:
@@ -451,14 +447,6 @@ class Ensemble:
             return self.scorer(y_true, y_pred, y_proba=y_proba)
         except TypeError:
             return self.scorer(y_true, y_pred, y_proba)
-
-    def _normalize_direction(self, direction):
-        key = str(direction).strip().lower()
-        if key in {"max", "maximize", "higher", "higher_is_better"}:
-            return "maximize"
-        if key in {"min", "minimize", "lower", "lower_is_better"}:
-            return "minimize"
-        raise ValueError("score_direction must be 'maximize' or 'minimize'.")
 
     def _normalize_response(self, response):
         key = str(response).strip().lower()

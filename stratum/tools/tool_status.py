@@ -5,7 +5,7 @@ from pathlib import Path
 from ..assurance import ASSURANCE_POLICY_VERSION
 from ..common import json_safe
 from ..provenance import compact_provenance
-from ..scoring import validated_metric_result
+from ..scoring import primary_metric as _primary_metric
 from ..data.splitter import file_sha256
 from ..integrations import PROVIDER_CAPABILITIES
 from ..assurance_runtime import assessment_runtime_mismatches
@@ -26,37 +26,6 @@ from ..session import (
     get_workflow_blockers,
     invalidate_assessments,
 )
-
-
-def _primary_metric(run: dict) -> tuple[str | None, float | None, str]:
-    return validated_metric_result(*_recorded_primary_metric(run))
-
-
-def _recorded_primary_metric(run: dict) -> tuple[str | None, float | None, str]:
-    metrics = run.get("metrics") or {}
-    if not metrics:
-        return None, None, run.get("metric_direction") or "maximize"
-    selection = (run.get("training_policy") or {}).get("selection") or {}
-    selected = selection.get("metric")
-    selected_key = {"f1": "f1_weighted"}.get(selected, selected)
-    if selected_key in metrics:
-        return (
-            selected_key,
-            metrics[selected_key],
-            selection.get("direction") or run.get("metric_direction") or "maximize",
-        )
-    if selected:
-        return selected_key, None, selection.get("direction") or "maximize"
-    if run.get("task") == "regression":
-        for name in ("rmse", "mae", "mse", "r2"):
-            if name in metrics:
-                direction = "maximize" if name == "r2" else "minimize"
-                return name, float(metrics[name]), direction
-    for name in ("f1_weighted", "f1", "roc_auc", "accuracy"):
-        if name in metrics:
-            return name, float(metrics[name]), "maximize"
-    name = next(iter(metrics))
-    return name, float(metrics[name]), run.get("metric_direction") or "maximize"
 
 
 def _best_run(runs: list[dict]) -> dict | None:
@@ -399,7 +368,6 @@ def session_status(sid: str | None = None, file: str | None = None) -> dict:
             "dataset_path": run.get("dataset_path") or "",
             "dataset_rows": (run.get("provenance") or {}).get("dataset", {}).get("rows"),
             "dataset_sha256": (run.get("provenance") or {}).get("dataset", {}).get("sha256"),
-            "split_strategy": (run.get("split_metadata") or {}).get("strategy"),
             "target": run.get("target_col"),
             "feature_names": run.get("feature_names") or [],
             "lineage": (run.get("provenance") or {}).get("lineage") or {},

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pandas as pd
 
 from ..common import json_safe, load_csv
 from ..data.splitter import file_sha256, rowset_fingerprint

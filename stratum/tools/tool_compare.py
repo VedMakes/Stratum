@@ -3,34 +3,7 @@ from __future__ import annotations
 from numbers import Real
 
 from ..session import get_artifacts, get_run
-from ..scoring import validated_metric_result
-
-
-def _primary(run: dict) -> tuple[str | None, float | None, str]:
-    return validated_metric_result(*_recorded_primary(run))
-
-
-def _recorded_primary(run: dict) -> tuple[str | None, float | None, str]:
-    metrics = run["metrics"]
-    selection = (run.get("training_policy") or {}).get("selection") or {}
-    selected = selection.get("metric")
-    selected_key = {"f1": "f1_weighted"}.get(selected, selected)
-    if selected_key in metrics:
-        return (
-            selected_key,
-            metrics[selected_key],
-            selection.get("direction") or run.get("metric_direction") or "maximize",
-        )
-    if selected:
-        return selected_key, None, selection.get("direction") or "maximize"
-    if run["task"] == "regression":
-        name = "rmse" if "rmse" in metrics else next(iter(metrics))
-        return name, float(metrics[name]), "minimize"
-    for name in ("f1_weighted", "roc_auc", "accuracy"):
-        if name in metrics:
-            return name, float(metrics[name]), "maximize"
-    name = next(iter(metrics))
-    return name, float(metrics[name]), "maximize"
+from ..scoring import primary_metric as _primary
 
 
 def _comparability(a: dict, b: dict, metric_a: str, metric_b: str,

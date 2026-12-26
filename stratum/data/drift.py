@@ -36,13 +36,10 @@ def _categorical_psi(expected: pd.Series, actual: pd.Series) -> float:
     return float(np.sum((act - exp) * np.log(act / exp)))
 
 
-def _cramers_v_from_table(table: np.ndarray) -> float:
-    chi2, _, _, _ = chi2_contingency(table)
-    n = table.sum()
-    r, k = table.shape
-    if n == 0 or min(r, k) <= 1:
-        return 0.0
-    return float(np.sqrt(chi2 / (n * (min(r, k) - 1))))
+def chi2_effect(table: np.ndarray, correction: bool = True) -> tuple[float, float, float]:
+    """Chi-square statistic, p-value and Cramer's V of a table with at least two rows and columns."""
+    chi2, p_value = chi2_contingency(table, correction=correction)[:2]
+    return float(chi2), float(p_value), float(np.sqrt(chi2 / (np.sum(table) * (min(table.shape) - 1))))
 
 
 def _validate_thresholds(psi_mild: float, psi_significant: float, psi_high: float, p_value: float) -> str | None:
@@ -134,11 +131,8 @@ def _metric_from_counts(expected: list[int], actual: list[int]) -> tuple[float, 
     psi = float(np.sum((act_pct - exp_pct) * np.log(act_pct / exp_pct)))
     if len(expected_array) < 2 or np.any(expected_array == 0):
         return psi, None, None
-    table = np.vstack([expected_array, actual_array])
-    chi2, p_value, _, _ = chi2_contingency(table)
-    n = table.sum()
-    cramers_v = float(np.sqrt(chi2 / n)) if n else 0.0
-    return psi, float(p_value), cramers_v
+    _, p_value, cramers_v = chi2_effect(np.vstack([expected_array, actual_array]))
+    return psi, p_value, cramers_v
 
 
 def _profile_column_drift(name: str, profile: dict, series: pd.Series) -> tuple[dict, list[str]]:
@@ -314,9 +308,7 @@ def run_drift(
                     a.value_counts().reindex(categories, fill_value=0),
                     b.value_counts().reindex(categories, fill_value=0),
                 ])
-                statistic, p_value = chi2_contingency(table)[:2]
-                statistic, p_value = float(statistic), float(p_value)
-                cramers_v = _cramers_v_from_table(table)
+                statistic, p_value, cramers_v = chi2_effect(table)
             test_name = "chi2"
         results.append({
             "name": str(col), "dtype": str(ref[col].dtype), "test": test_name,

@@ -9,8 +9,10 @@ import pandas as pd
 import pytest
 
 from stratum.cli import main
-from stratum.columns import id_evidence, parse_times
+from stratum.columns import id_evidence, parse_times, unclear_date_order
 from stratum.common import load_csv
+from stratum.data.profiler import profile_target_relationship
+from stratum.learn import TOPICS, run_learn
 from stratum.ml import train
 from stratum.session import get_run
 
@@ -61,13 +63,16 @@ def test_first_session_from_inspect_to_retraining(run, passengers, tmp_path):
     assert code == 0, text
     assert "Result: Better than guessing." in text and "split_id" not in text
 
-    report, predict, export = (suggested(text, name) for name in ("report", "predict", "export"))
+    report, predict, export, validate = (suggested(text, name) for name in ("report", "predict", "export", "validate"))
     assert run(*report)[0] == 0
     page = Path("report.html").read_text()
     assert page.index("Better than guessing.") < page.index("<pre")
     predict[predict.index("NEW_ROWS.csv")] = str(passengers)
     code, text = run(*predict)
     assert code == 0 and "Saved every row" in text and Path("predictions.csv").exists()
+    validate[validate.index("LABELED_ROWS.csv")] = str(passengers)
+    code, text = run(*validate)
+    assert code == 0 and "when it was trained" in text, text
     code, text = run(*export)
     assert code == 0 and "Next:" in text
     done = subprocess.run([sys.executable, "retrain.py", str(passengers)], capture_output=True, text=True)
@@ -118,6 +123,55 @@ def test_columns_are_read_by_content():
     assert list(days.dt.month) == [2, 4]
     assert id_evidence("row", pd.Series(range(1, 60)))
     assert not id_evidence("fare", pd.Series(np.random.default_rng(0).normal(size=60)))
+
+
+@pytest.mark.parametrize("topic", TOPICS)
+def test_each_lesson_shows_its_trap(run, topic):
+    lesson = run_learn(topic)["lessons"][0]
+    assert lesson["misleading"] and lesson["scores"][0]["score"] > lesson["scores"][-1]["score"] + .1
+    code, text = run("learn", topic)
+    assert code == 0 and "What it means:" in text and suggested(text, "learn")
+
+
+def test_learn_measures_the_users_own_file(run, tmp_path):
+    rng = np.random.default_rng(1)
+    clinic, spend = np.repeat(range(30), 10), rng.gamma(2, 30, 300).round(2)
+    path = tmp_path / "visits.csv"
+    pd.DataFrame({
+        "patient_id": clinic, "visited": pd.date_range("2024-01-01", periods=300).strftime("%Y-%m-%d"),
+        "adult": rng.random(300) < .7, "spend": [" " if i % 40 == 0 else str(value) for i, value in enumerate(spend)],
+        "result": rng.integers(0, 2, 300),
+    }).assign(left=lambda df: df["result"]).to_csv(path, index=False)
+    code, text = run("inspect", path, "--target", "left")
+    assert code == 0, text
+    code, text = run(*suggested(text, "learn"))
+    assert code == 0 and "`result`" in text and "new `patient_id`" in text and "latest rows by `visited`" in text, text
+    assert "spend" not in text and suggested(text, "train")
+    assert run("learn", "nonsense")[0] == 1
+
+
+def test_true_false_and_blank_cells_are_read_as_people_mean_them(run, tmp_path):
+    rng = np.random.default_rng(2)
+    path = tmp_path / "bills.csv"
+    pd.DataFrame({
+        "alone": rng.random(200) < .5, "meal": rng.choice(["Lunch", "Dinner"], 200),
+        "bill": [" " if i == 3 else str(i % 37 + .5) for i in range(200)], "tip": rng.normal(3, 1, 200).round(2),
+    }).to_csv(path, index=False)
+    df, _ = load_csv(str(path))
+    assert df["bill"].dtype == float and df["bill"].isna().sum() == 1
+    strength = {item["column"]: item["abs_statistic"] for item in profile_target_relationship(df, "tip")}
+    assert strength["alone"] < .3 and strength["meal"] < .3  # Pure noise must not look related.
+    code, text = run("inspect", path, "--target", "tip")
+    assert code == 0 and "No common problems found" in text
+
+
+def test_unclear_date_order_is_said(run, tmp_path):
+    path = tmp_path / "early.csv"
+    days = pd.date_range("2024-01-01", periods=12).append(pd.date_range("2024-02-01", periods=12))
+    pd.DataFrame({"day": days.strftime("%d/%m/%Y").tolist() * 3, "a": range(72), "y": [1.5, 2.5, 3.7] * 24}).to_csv(
+        path, index=False)
+    assert "day first or month first" in run("inspect", path, "--target", "y")[1]
+    assert not unclear_date_order(pd.Series(["03/04/2024", "24/02/2024"]))
 
 
 def test_windows_encoded_file_loads(tmp_path):

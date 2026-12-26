@@ -1,30 +1,17 @@
-from ..base_model import BaseModel
-from skopt.space import Integer, Categorical
-import copy
 import warnings
+
+from skopt.space import Categorical, Integer
+
+from ..base_model import BaseModel
 
 
 class RandomForestModel(BaseModel):
-    def __init__(self, mode = None, crossval = False , use_smote=False, verbose=0, supports_cuda=False):
-        super().__init__(mode = mode, crossval = crossval, needs_scaling = False, use_smote= use_smote, supports_cuda = supports_cuda, verbose=verbose)
-        
-        if mode == "Regressor":
-            if self._enable_CUDA:
-                from cuml.ensemble import RandomForestRegressor as cuRFRegressor
-                self._model = cuRFRegressor(random_state=42)
-            else:
-                from sklearn.ensemble import RandomForestRegressor
-                self._model = RandomForestRegressor(random_state=42, n_jobs=self.n_jobs)
-        elif mode == "Classifier":
-            if self._enable_CUDA:
-                from cuml.ensemble import RandomForestClassifier as cuRFClassifier
-                self._model = cuRFClassifier(random_state=42)
-            else:
-                from sklearn.ensemble import RandomForestClassifier
-                self._model = RandomForestClassifier(random_state=42, n_jobs=self.n_jobs)
-        else:
-            raise ValueError(f"Unsupported mode: {mode}")
-        
+    def __init__(self, mode=None, **options):
+        super().__init__(mode, needs_scaling=False, **options)
+        ensemble = self._library("ensemble")
+        estimator = ensemble.RandomForestClassifier if mode == "Classifier" else ensemble.RandomForestRegressor
+        settings = {} if self._enable_CUDA else {"n_jobs": self.n_jobs}
+        self._model = estimator(random_state=42, **settings)
         self.param_search_space = {
             "n_estimators": Integer(100, 1000),          # Number of trees
             "max_depth": Integer(3, 15),                 # Tree depth
@@ -33,55 +20,34 @@ class RandomForestModel(BaseModel):
             "max_features": Categorical(["sqrt", "log2", None]),  # Number of features to consider for the best split
             "bootstrap": Categorical([True, False]),      # Whether bootstrap samples are used when building trees
             "criterion": Categorical(["gini", "entropy", "log_loss"]) if mode == "Classifier" else Categorical(["squared_error", "absolute_error"]),  # Function to measure the quality of a split
-            "verbose": 0, 
+            "verbose": 0,
             "max_leaf_nodes" : Integer(10, 100),  # Maximum number of leaf nodes
         }
         if mode == "Classifier":
             self.param_search_space["class_weight"] = Categorical([None, "balanced"])
-        
-    def explain_model(self):
-        if self._best_model is None:
-            raise RuntimeError("No best model found. Run optimization first.")
-        if self._enable_CUDA:
-            raise RuntimeError("RandomForestModel explain_model uses CPU plotting/tree tooling; disable CUDA for explanation.")
-        import pandas as pd
+
+    def _explain(self):
         import matplotlib.pyplot as plt
-        from dtreeviz.trees import dtreeviz
-        
-        if not hasattr(self._best_model, "predict") or not callable(self._best_model.predict):
-            raise RuntimeError("Best model does not have a predict method.")
+        import pandas as pd
 
-        X, y = self.train_X, self.train_y 
-
-        model = copy.deepcopy(self._best_model)
-        estimator = self.final_estimator(model)
-
-        importances = estimator.feature_importances_
-        feat_names = self.feature_names(X, model)
-        
-        if isinstance(feat_names, pd.Index):
-            feat_names = feat_names.tolist()
-            
-        feat_imp = pd.Series(importances, index=feat_names).sort_values(ascending=False)
-
-        feat_imp.plot(kind="bar", figsize=(12, 6), title="Feature Importances")
+        X, y, forest = self.train_X, self.train_y, self.final_estimator()
+        importances = pd.Series(
+            forest.feature_importances_, index=self.feature_names()
+        ).sort_values(ascending=False)
+        importances.plot(kind="bar", figsize=(12, 6), title="Feature Importances")
         plt.ylabel("Importance Score")
         plt.tight_layout()
         plt.show()
-        
-    
+
         try:
-            tree_model = estimator.estimators_[0] if hasattr(estimator, "estimators_") else estimator
-            viz = dtreeviz(
-                tree_model,
-                X,
-                y,
+            from dtreeviz.trees import dtreeviz
+
+            dtreeviz(
+                forest.estimators_[0], self.transform_features(X), y,
                 target_name="label" if self._mode == "Classifier" else "value",
-                feature_names=self.input_feature_names(X),
-                class_names=y.unique().tolist() if self._mode == "Classifier" and hasattr(y, "unique") else None,
-            )
-            viz.view()
+                feature_names=self.feature_names(),
+                class_names=list(forest.classes_) if self._mode == "Classifier" else None,
+            ).view()
         except Exception as exc:
             warnings.warn(f"Tree visualization skipped: {exc}", UserWarning)
-
-        return feat_imp
+        return importances

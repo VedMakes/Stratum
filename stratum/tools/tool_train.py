@@ -10,14 +10,13 @@ import numpy as np
 import pandas as pd
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.dummy import DummyClassifier, DummyRegressor
-from sklearn.metrics import get_scorer
-from sklearn.model_selection import GroupKFold, TimeSeriesSplit, train_test_split
+from sklearn.model_selection import GroupKFold, TimeSeriesSplit
 from sklearn.tree import DecisionTreeClassifier, export_text
 
-from ..columns import load_labeled, parse_times
-from ..common import load_csv, stratum_home
+from ..columns import load_labeled
+from ..common import stratum_home
 from ..core import core_policy, core_train
-from ..scoring import resolve_scorer
+from ..scoring import metric_key, normalize_direction, resolve_scorer, score_estimator
 from ..data.contracts import build_data_contract
 from ..data.splitter import file_sha256, frame_fingerprint, rowset_fingerprint
 from ..integrations.mlflow_tracking import MLflowTrackingProvider
@@ -29,57 +28,8 @@ from .eval_common import (
     inference_timing,
     residual_summary,
 )
+from .split_common import _load_saved_split, repeatable_split, walk_forward
 
-
-class _TimestampGroupedTimeSeriesSplit:
-    """Walk-forward CV over unique ordered time values, keeping ties together."""
-
-    def __init__(self, ordered_times: pd.Series, n_splits: int, gap_periods: int):
-        self._ordered_times = ordered_times.reset_index(drop=True)
-        self.n_splits = n_splits
-        self.gap_periods = gap_periods
-        self._unique_times = self._ordered_times.drop_duplicates().reset_index(drop=True)
-        if len(self._unique_times) <= n_splits:
-            raise ValueError(
-                f"Time-series validation needs more than {n_splits} unique training periods; "
-                f"found {len(self._unique_times)}."
-            )
-        self._splitter = TimeSeriesSplit(n_splits=n_splits, gap=gap_periods)
-        self._folds = list(self._splitter.split(np.arange(len(self._unique_times))))
-        self._period_codes = pd.factorize(self._ordered_times, sort=True)[0]
-
-    def get_n_splits(self, X=None, y=None, groups=None):
-        return self.n_splits
-
-    def split(self, X, y=None, groups=None):
-        if len(X) != len(self._period_codes):
-            raise ValueError("Time-series splitter row count does not match training data.")
-        for train_periods, valid_periods in self._folds:
-            train_rows = np.flatnonzero(np.isin(self._period_codes, train_periods))
-            valid_rows = np.flatnonzero(np.isin(self._period_codes, valid_periods))
-            if not len(train_rows) or not len(valid_rows):
-                raise ValueError("Time-series validation produced an empty training or validation fold.")
-            yield train_rows, valid_rows
-
-
-def _ordered_time_values(values: pd.Series, column: str) -> pd.Series:
-    if values.isna().any():
-        raise ValueError(f"Validation time column '{column}' contains null values.")
-    if pd.api.types.is_bool_dtype(values.dtype) or values.map(
-        lambda value: isinstance(value, (bool, np.bool_))
-    ).any():
-        raise ValueError(f"Validation time column '{column}' cannot contain boolean values.")
-    if pd.api.types.is_numeric_dtype(values.dtype):
-        parsed = pd.to_numeric(values, errors="coerce")
-        failures = ~np.isfinite(parsed.to_numpy(dtype=float))
-    else:
-        parsed = parse_times(values)
-        failures = parsed.isna().to_numpy()
-    if failures.any():
-        raise ValueError(
-            f"Validation time column '{column}' contains {int(failures.sum())} invalid values."
-        )
-    return parsed.reset_index(drop=True)
 from ..session import (
     ensure_session,
     finalize_evaluation_use,
@@ -91,7 +41,6 @@ from ..session import (
     get_session_by_file,
     get_workflow_blockers,
     invalidate_assessments,
-    save_artifact,
     save_evaluation_use,
     save_run,
 )
@@ -126,14 +75,6 @@ def _error_summary(result, X_test: pd.DataFrame, y_test: pd.Series, task: str) -
     tree.fit(encoded, error.astype(int))
     text = export_text(tree, feature_names=list(encoded.columns), max_depth=3, show_weights=True)
     return "Shallow error-segment tree (1 means high error):\n" + text
-
-
-def _find_split_manifest(sid: str, split_id: str) -> dict | None:
-    for artifact in get_artifacts(sid, kind="split_manifest"):
-        manifest = artifact.get("metadata") or {}
-        if manifest.get("split_id") == split_id:
-            return manifest
-    return None
 
 
 def _join_check_lineage(sid: str, dataset_sha256: str) -> list[dict]:
@@ -182,46 +123,6 @@ def _repository_lineage(sid: str, dataset_sha256: str) -> list[dict]:
     return snapshots
 
 
-def _load_saved_split(file: str, target: str, sid: str, split_id: str):
-    manifest = _find_split_manifest(sid, split_id)
-    if not manifest:
-        return None, None, None, {"error": f"Split '{split_id}' was not found in session '{sid}'."}
-    if manifest.get("target") != target:
-        return None, None, None, {"error": f"Split '{split_id}' was created for a different target."}
-    try:
-        if file_sha256(file) != manifest.get("source_sha256"):
-            return None, None, None, {"error": "Source CSV changed after the split was created; create a new split."}
-        train_path = manifest["train_path"]
-        test_path = manifest["test_path"]
-        if file_sha256(train_path) != manifest.get("train_sha256"):
-            return None, None, None, {"error": "Saved training split changed after creation; create a new split."}
-        if file_sha256(test_path) != manifest.get("test_sha256"):
-            return None, None, None, {"error": "Saved test split changed after creation; create a new split."}
-    except (KeyError, OSError) as exc:
-        return None, None, None, {"error": f"Saved split files are unavailable: {exc}"}
-
-    train_df, error = load_csv(train_path, target)
-    if error:
-        return None, None, None, {"error": f"Unable to load saved training split: {error['error']}"}
-    test_df, error = load_csv(test_path, target)
-    if error:
-        return None, None, None, {"error": f"Unable to load saved test split: {error['error']}"}
-    excluded_feature = manifest.get("excluded_feature")
-    train_features = [
-        col for col in train_df.columns if col != target and col != excluded_feature
-    ]
-    test_features = [
-        col for col in test_df.columns if col != target and col != excluded_feature
-    ]
-    if train_features != test_features:
-        return None, None, None, {"error": "Saved train and test splits have different feature schemas."}
-    if not train_features:
-        return None, None, None, {"error": "Saved split has no usable model features."}
-    if train_df[target].isna().any() or test_df[target].isna().any():
-        return None, None, None, {"error": "Training and test splits must not contain null target values."}
-    return train_df, test_df, manifest, None
-
-
 def _baseline_evaluation(
     task: str,
     y_train,
@@ -241,16 +142,12 @@ def _baseline_evaluation(
     selected_metric = selection_metric or (
         "f1_weighted" if task == "classification" else "rmse"
     )
-    metric = {"f1": "f1_weighted"}.get(selected_metric, selected_metric)
-    direction = selection_direction or (
-        "maximize" if task == "classification" or metric == "r2" else "minimize"
-    )
-    if metric not in baseline_metrics and selected_metric != "f1":
-        scorer = get_scorer(selected_metric)
-        signed_baseline_score = float(scorer(dummy, np.zeros((len(y_test), 1)), np.asarray(y_test)))
-        baseline_metrics[metric] = (
-            -signed_baseline_score if scorer._sign < 0 else signed_baseline_score
-        )
+    metric = metric_key(selected_metric)
+    direction = selection_direction or resolve_scorer(selected_metric)[2]
+    if metric not in baseline_metrics:
+        baseline_metrics[metric] = score_estimator(
+            dummy, np.zeros((len(y_test), 1)), np.asarray(y_test), selected_metric
+        )[1]
     if metric not in model_metrics or metric not in baseline_metrics:
         comparison = {
             "metric": metric,
@@ -312,64 +209,51 @@ def _baseline_evaluation(
     }
 
 
-def run_train(
-    file: str,
-    target: str,
-    model: str = "auto",
-    task: str = "auto",
-    sid: str | None = None,
-    split_id: str | None = None,
-    experiment_id: str | None = None,
-    metric: str | None = None,
-    metric_direction: str | None = None,
-    search_space: dict | None = None,
-    search_space_mode: str = "replace",
-    params: dict | None = None,
-    n_trials: int | None = None,
-    timeout: int | None = None,
-    exclude_features: list[str] | None = None,
-    audit_mode: str = "required",
-) -> dict:
+class _Stop(Exception):
+    """Training cannot go on; carries the reply for the caller."""
+
+    def __init__(self, reply: dict):
+        super().__init__(reply["error"])
+        self.reply = reply
+
+
+def _check_arguments(audit_mode, exclude_features, n_trials, timeout, search_space, search_space_mode, params) -> None:
     if audit_mode not in {"required", "exploratory"}:
-        return {"error": "audit_mode must be required or exploratory."}
+        raise _Stop({"error": "audit_mode must be required or exploratory."})
     if exclude_features is not None and (
         not isinstance(exclude_features, list)
         or any(not isinstance(item, str) for item in exclude_features)
     ):
-        return {"error": "exclude_features must be a list of column names."}
+        raise _Stop({"error": "exclude_features must be a list of column names."})
     if n_trials is not None and (
         type(n_trials) is not int or not 1 <= n_trials <= MAX_TUNING_TRIALS
     ):
-        return {"error": f"n_trials must be an integer from 1 to {MAX_TUNING_TRIALS}."}
+        raise _Stop({"error": f"n_trials must be an integer from 1 to {MAX_TUNING_TRIALS}."})
     if timeout is not None and (
         type(timeout) is not int or not 1 <= timeout <= MAX_TUNING_TIMEOUT_SECONDS
     ):
-        return {
+        raise _Stop({
             "error": (
                 f"timeout must be an integer from 1 to {MAX_TUNING_TIMEOUT_SECONDS} seconds."
             )
-        }
+        })
     if search_space is not None and not isinstance(search_space, dict):
-        return {"error": "search_space must be a JSON object keyed by model parameter name."}
+        raise _Stop({"error": "search_space must be a JSON object keyed by model parameter name."})
     if search_space_mode not in {"replace", "extend"}:
-        return {"error": "search_space_mode must be 'replace' or 'extend'."}
+        raise _Stop({"error": "search_space_mode must be 'replace' or 'extend'."})
     if params is not None and not isinstance(params, dict):
-        return {"error": "params must be a JSON object of model parameter values."}
+        raise _Stop({"error": "params must be a JSON object of model parameter values."})
+    if not _is_tuned(params, search_space) and (n_trials is not None or timeout is not None):
+        raise _Stop({"error": "n_trials and timeout need tuning; add search_space or drop params."})
+
+
+def _is_tuned(params: dict | None, search_space: dict | None) -> bool:
     # Fixed parameters alone mean a plain refit; with a search space they are held constant.
-    tune = params is None or search_space is not None
-    if not tune and (n_trials is not None or timeout is not None):
-        return {"error": "n_trials and timeout need tuning; add search_space or drop params."}
-    df, target_warnings, error = load_labeled(file, target)
-    if error:
-        return error
-    if split_id and not sid:
-        existing_session = get_session_by_file(file)
-        if not existing_session:
-            return {"error": "Pass the sid returned by stratum_split when training with split_id."}
-        sid = existing_session["sid"]
-    sid, error = ensure_session(sid, file, target)
-    if error:
-        return error
+    return params is None or search_space is not None
+
+
+def _approved_experiment(sid: str, file: str, split_id: str | None, experiment_id: str | None):
+    """The experiment specification and assessment that allow this run, or (None, None) without one."""
     experiment_specs = get_experiment_specs(sid)
     current_fingerprint = file_sha256(file) if experiment_specs else None
     invalidated_assessments = []
@@ -390,197 +274,142 @@ def run_train(
         invalidated_assessments.extend(policy_invalidations)
     blockers = get_workflow_blockers(sid)
     if blockers:
-        return {
+        raise _Stop({
             "error": "Training is blocked by unresolved domain decisions.",
             "sid": sid,
             "recommended_action": "ask_user",
             "blocked_decisions": blockers,
             "invalidated_assessments": [item["assessment_id"] for item in invalidated_assessments],
-        }
-    active_spec = None
-    active_assessment = None
-    if experiment_specs:
-        available_experiments = {item["experiment_id"] for item in experiment_specs}
-        if experiment_id is None:
-            if len(available_experiments) != 1:
-                return {"error": "Pass experiment_id because this session has multiple assurance experiments."}
-            experiment_id = next(iter(available_experiments))
-        matching_specs = [item for item in experiment_specs if item["experiment_id"] == experiment_id]
-        if not matching_specs:
-            return {"error": f"Experiment '{experiment_id}' was not found in this session."}
-        latest_spec = max(matching_specs, key=lambda item: item["version"])
-        records = get_assurance_records(sid)
-        assessments = [
-            item for item in records["assessments"]
-            if item["experiment_id"] == latest_spec["experiment_id"]
-            and item["spec_version"] == latest_spec["version"]
-        ]
-        current_assessment = assessments[-1] if assessments else None
-        if current_fingerprint != latest_spec["dataset_fingerprint"]:
-            return {
-                "error": "Training is blocked because the dataset differs from the active assurance specification.",
-                "sid": sid,
-                "recommended_action": "reassess_dataset",
-                "invalidated_assessments": [item["assessment_id"] for item in invalidated_assessments],
-            }
-        if current_assessment and current_assessment.get("status") == "ready_for_training":
-            provider_mismatches = assessment_runtime_mismatches(
-                records.get("provider_executions", []), current_assessment["assessment_id"]
-            )
-            if provider_mismatches:
-                invalidated = invalidate_assessments(
-                    sid,
-                    trigger="assessment_runtime_changed",
-                    reason=(
-                        "The assessment runtime differs from the environment recorded during assessment; "
-                        "rerun the assessment."
-                    ),
-                    experiment_id=latest_spec["experiment_id"],
-                    split_id=current_assessment.get("split_id"),
-                )
-                return {
-                    "error": "Training is blocked because the assessment runtime changed.",
-                    "sid": sid,
-                    "assessment_status": "stale",
-                    "recommended_action": "rerun_assurance_assessment",
-                    "assessment_runtime_changes": provider_mismatches,
-                    "invalidated_assessments": [item["assessment_id"] for item in invalidated],
-                }
-        if (
-            current_assessment is None
-            or current_assessment["status"] != "ready_for_training"
-            or not current_assessment.get("split_id")
-            or split_id != current_assessment["split_id"]
-        ):
-            return {
-                "error": "Training is blocked until a ready_for_training assurance assessment approves the exact split_id.",
-                "sid": sid,
-                "assessment_status": current_assessment["status"] if current_assessment else "not_assessed",
-                "required_split_id": current_assessment.get("split_id") if current_assessment else None,
-                "recommended_action": "complete_assurance_assessment",
-                "invalidated_assessments": [item["assessment_id"] for item in invalidated_assessments],
-            }
-        active_spec = latest_spec
-        active_assessment = current_assessment
-        if target != active_spec["target_column"]:
-            return {
-                "error": "Requested target conflicts with the active assurance specification.",
-                "expected_target": active_spec["target_column"],
-            }
-        if task != "auto" and task != active_spec["task"]:
-            return {
-                "error": "Requested task conflicts with the active assurance specification.",
-                "expected_task": active_spec["task"],
-            }
-        task = active_spec["task"]
-        if metric is not None and metric != active_spec["primary_metric"]:
-            return {
-                "error": "Requested metric conflicts with the active assurance specification.",
-                "expected_metric": active_spec["primary_metric"],
-            }
-        direction_aliases = {
-            "max": "maximize", "maximize": "maximize", "higher": "maximize",
-            "higher_is_better": "maximize", "min": "minimize", "minimize": "minimize",
-            "lower": "minimize", "lower_is_better": "minimize",
-        }
-        requested_direction = direction_aliases.get(
-            metric_direction.strip().lower()
-        ) if metric_direction is not None else None
-        if metric_direction is not None and requested_direction != active_spec["metric_direction"]:
-            return {
-                "error": "Requested metric direction conflicts with the active assurance specification.",
-                "expected_metric_direction": active_spec["metric_direction"],
-            }
-        metric = active_spec["primary_metric"]
-        metric_direction = active_spec["metric_direction"]
-    split_metadata = None
-    train_df = test_df = None
-    if split_id:
-        train_df, test_df, split_metadata, error = _load_saved_split(
-            file, target, sid, split_id
+        })
+    if not experiment_specs:
+        return None, None
+    available_experiments = {item["experiment_id"] for item in experiment_specs}
+    if experiment_id is None:
+        if len(available_experiments) != 1:
+            raise _Stop({"error": "Pass experiment_id because this session has multiple assurance experiments."})
+        experiment_id = next(iter(available_experiments))
+    matching_specs = [item for item in experiment_specs if item["experiment_id"] == experiment_id]
+    if not matching_specs:
+        raise _Stop({"error": f"Experiment '{experiment_id}' was not found in this session."})
+    latest_spec = max(matching_specs, key=lambda item: item["version"])
+    records = get_assurance_records(sid)
+    assessments = [
+        item for item in records["assessments"]
+        if item["experiment_id"] == latest_spec["experiment_id"]
+        and item["spec_version"] == latest_spec["version"]
+    ]
+    current_assessment = assessments[-1] if assessments else None
+    if current_fingerprint != latest_spec["dataset_fingerprint"]:
+        raise _Stop({
+            "error": "Training is blocked because the dataset differs from the active assurance specification.",
+            "sid": sid,
+            "recommended_action": "reassess_dataset",
+            "invalidated_assessments": [item["assessment_id"] for item in invalidated_assessments],
+        })
+    if current_assessment and current_assessment.get("status") == "ready_for_training":
+        provider_mismatches = assessment_runtime_mismatches(
+            records.get("provider_executions", []), current_assessment["assessment_id"]
         )
-        if error:
-            return error
-    try:
-        initial_policy = core_policy()(df[target], len(df), task=task, model=model)
-    except ValueError as exc:
-        return {"error": str(exc)}
-    selected_task = initial_policy.task
-    selected_model = initial_policy.model
+        if provider_mismatches:
+            invalidated = invalidate_assessments(
+                sid,
+                trigger="assessment_runtime_changed",
+                reason=(
+                    "The assessment runtime differs from the environment recorded during assessment; "
+                    "rerun the assessment."
+                ),
+                experiment_id=latest_spec["experiment_id"],
+                split_id=current_assessment.get("split_id"),
+            )
+            raise _Stop({
+                "error": "Training is blocked because the assessment runtime changed.",
+                "sid": sid,
+                "assessment_status": "stale",
+                "recommended_action": "rerun_assurance_assessment",
+                "assessment_runtime_changes": provider_mismatches,
+                "invalidated_assessments": [item["assessment_id"] for item in invalidated],
+            })
+    if (
+        current_assessment is None
+        or current_assessment["status"] != "ready_for_training"
+        or not current_assessment.get("split_id")
+        or split_id != current_assessment["split_id"]
+    ):
+        raise _Stop({
+            "error": "Training is blocked until a ready_for_training assurance assessment approves the exact split_id.",
+            "sid": sid,
+            "assessment_status": current_assessment["status"] if current_assessment else "not_assessed",
+            "required_split_id": current_assessment.get("split_id") if current_assessment else None,
+            "recommended_action": "complete_assurance_assessment",
+            "invalidated_assessments": [item["assessment_id"] for item in invalidated_assessments],
+        })
+    return latest_spec, current_assessment
 
-    if split_id:
-        feature_columns = [
-            col for col in train_df.columns
-            if col != target and col != split_metadata.get("excluded_feature")
+
+def _check_matches_spec(spec: dict, target: str, task: str, metric: str | None, metric_direction: str | None) -> None:
+    try:
+        direction = normalize_direction(metric_direction) if metric_direction is not None else None
+    except ValueError:
+        direction = "invalid"
+    for label, requested, key, reply_key in (
+        ("target", target, "target_column", "expected_target"),
+        ("task", None if task == "auto" else task, "task", "expected_task"),
+        ("metric", metric, "primary_metric", "expected_metric"),
+        ("metric direction", direction, "metric_direction", "expected_metric_direction"),
+    ):
+        if requested is not None and requested != spec[key]:
+            raise _Stop({
+                "error": f"Requested {label} conflicts with the active assurance specification.",
+                reply_key: spec[key],
+            })
+
+
+def _default_split(df: pd.DataFrame, target: str, task: str, file: str):
+    """An 80/20 split for runs that did not choose one, in the same form as a saved split."""
+    counts = df[target].value_counts()
+    stratified = task == "classification" and len(counts) > 1 and counts.min() >= 2
+    parameters = {"test_size": 0.2, "seed": 42, "stratify": bool(stratified)}
+    train_df, test_df = repeatable_split(df, target, parameters)
+    return train_df, test_df, {
+        "split_id": None,
+        "strategy": "stratified" if stratified else "random",
+        "parameters": parameters,
+        "source_path": str(Path(file).expanduser().resolve()),
+        "source_sha256": file_sha256(file),
+        "train_rows": len(train_df),
+        "test_rows": len(test_df),
+        "train_row_fingerprint": frame_fingerprint(train_df),
+        "test_row_fingerprint": frame_fingerprint(test_df),
+        "excluded_feature": None,
+    }
+
+
+def _select_features(columns: list[str], spec: dict | None, exclude_features: list[str] | None, sid: str) -> list[str]:
+    if spec:
+        columns = [
+            name for name in columns
+            if (spec["feature_availability"].get(name) or {}).get("state") == "confirmed"
         ]
-        X_train, X_test = train_df[feature_columns].copy(), test_df[feature_columns].copy()
-        y_train, y_test = train_df[target], test_df[target]
-        policy_target = y_train
-        policy_rows = len(train_df)
-        try:
-            policy = core_policy()(
-                policy_target, policy_rows, task=selected_task, model=selected_model
-            )
-        except ValueError as exc:
-            return {"error": str(exc)}
-    else:
-        X = df.drop(columns=[target])
-        y = df[target]
-        counts = y.value_counts()
-        stratify = (
-            y if selected_task == "classification" and len(counts) > 1 and counts.min() >= 2
-            else None
-        )
-        X_train, X_test, y_train, y_test = train_test_split(
-            X, y, test_size=.2, random_state=42, stratify=stratify
-        )
-        policy_target = y_train
-        policy_rows = len(X_train)
-        split_metadata = {
-            "split_id": None,
-            "strategy": "stratified" if stratify is not None else "random",
-            "parameters": {"test_size": 0.2, "seed": 42, "stratify": stratify is not None},
-            "source_path": str(Path(file).expanduser().resolve()),
-            "source_sha256": file_sha256(file),
-            "train_rows": len(X_train),
-            "test_rows": len(X_test),
-            "train_row_fingerprint": frame_fingerprint(pd.concat([X_train, y_train], axis=1)),
-            "test_row_fingerprint": frame_fingerprint(pd.concat([X_test, y_test], axis=1)),
-            "excluded_feature": None,
-        }
-        try:
-            policy = core_policy()(
-                policy_target, policy_rows, task=selected_task, model=selected_model
-            )
-        except ValueError as exc:
-            return {"error": str(exc)}
-    selected_task = policy.task
-    selected_model = policy.model
-    resolved_n_trials = policy.n_trials if n_trials is None else n_trials
-    resolved_timeout = policy.timeout if timeout is None else timeout
-    feature_columns = list(X_train.columns)
-    if active_spec:
-        confirmed = {
-            name for name, state in active_spec["feature_availability"].items()
-            if state["state"] == "confirmed"
-        }
-        feature_columns = [name for name in feature_columns if name in confirmed]
-        if not feature_columns:
-            return {"error": "Assurance specification has no confirmed model features.", "sid": sid}
-        X_train = X_train[feature_columns]
-        X_test = X_test[feature_columns]
-    if exclude_features:
-        missing_exclusions = sorted(set(exclude_features) - set(feature_columns))
-        if missing_exclusions:
-            return {"error": f"Excluded features are not in the selected feature set: {missing_exclusions}"}
-        feature_columns = [name for name in feature_columns if name not in exclude_features]
-    if not feature_columns:
-        return {"error": "No model features remain after exclusions."}
+        if not columns:
+            raise _Stop({"error": "Assurance specification has no confirmed model features.", "sid": sid})
+    missing_exclusions = sorted(set(exclude_features or []) - set(columns))
+    if missing_exclusions:
+        raise _Stop({"error": f"Excluded features are not in the selected feature set: {missing_exclusions}"})
+    columns = [name for name in columns if name not in (exclude_features or [])]
+    if not columns:
+        raise _Stop({"error": "No model features remain after exclusions."})
+    return columns
+
+
+def _audit_features(
+    sid: str, file: str, target: str, feature_columns: list[str], active_spec: dict | None, audit_mode: str
+) -> list[dict]:
+    """The audits behind this run; stops on a serious flag nobody has reviewed."""
     audit_artifacts = saved_audits(sid, file, target)
     if not active_spec and audit_mode == "required" and not audit_artifacts:
         audit_result = run_audit(file, target, sid=sid)
         if "error" in audit_result:
-            return {"error": f"Pre-training audit failed: {audit_result['error']}", "sid": sid}
+            raise _Stop({"error": f"Pre-training audit failed: {audit_result['error']}", "sid": sid})
         audit_artifacts = [
             artifact for artifact in get_artifacts(sid, kind="audit")
             if artifact["artifact_id"] == audit_result["audit_artifact_id"]
@@ -593,19 +422,21 @@ def run_train(
         and flag["status"] != "rejected"
     ]
     if flagged:
-        return {
+        raise _Stop({
             "error": "Training is blocked by high-confidence audit flags on selected features.",
             "sid": sid, "blocked_flags": flagged,
             "recommended_action": "review_flags_or_exclude_features",
-        }
-    X_train = X_train[feature_columns]
-    X_test = X_test[feature_columns]
-    if selected_task == "classification" and y_train.nunique(dropna=True) < 2:
-        return {"error": "Training split must contain at least two target classes."}
-    if selected_task == "classification" and metric is None:
+        })
+    return audit_artifacts
+
+
+def _check_classes(y_train: pd.Series, metric: str | None, sid: str) -> None:
+    if y_train.nunique(dropna=True) < 2:
+        raise _Stop({"error": "Training split must contain at least two target classes."})
+    if metric is None:
         shares = y_train.value_counts(normalize=True)
         if shares.min() / shares.max() < SEVERE_IMBALANCE_RATIO:
-            return {
+            raise _Stop({
                 "error": (
                     "The target is severely imbalanced and no metric was chosen. Always predicting the "
                     f"majority class would score {shares.max():.1%} accuracy. Ask the user which errors "
@@ -617,178 +448,97 @@ def run_train(
                 "majority_class_accuracy": float(shares.max()),
                 "smallest_class_rows": int(y_train.value_counts().min()),
                 "metric_examples": ["balanced_accuracy", "f1_macro", "accuracy"],
-            }
-    cv_splitter = None
-    cv_groups = None
-    validation_plan = (active_spec or {}).get("validation_plan")
-    if validation_plan is not None:
-        if split_metadata["strategy"] == "group":
-            return {
-                "error": (
-                    "The configured time_series validation_plan cannot be combined with a "
-                    "group outer split. Define a group-aware validation plan instead."
-                )
-            }
-        time_column = validation_plan["time_column"]
-        if time_column not in train_df.columns:
-            return {"error": f"Validation time column '{time_column}' is absent from the saved training split."}
-        try:
-            ordered_times = _ordered_time_values(train_df[time_column], time_column)
-            order = np.argsort(ordered_times.to_numpy(), kind="stable")
-            ordered_times = ordered_times.iloc[order].reset_index(drop=True)
-            cv_splitter = _TimestampGroupedTimeSeriesSplit(
-                ordered_times,
-                n_splits=validation_plan["n_splits"],
-                gap_periods=validation_plan.get("gap_periods", 0),
+            })
+
+
+def _time_folds(train_df: pd.DataFrame, plan: dict, strategy: str):
+    """Walk-forward folds for a validation plan, the row order they need, and how to record them."""
+    if strategy == "group":
+        raise _Stop({
+            "error": (
+                "The configured time_series validation_plan cannot be combined with a "
+                "group outer split. Define a group-aware validation plan instead."
             )
-        except (TypeError, ValueError) as exc:
-            return {"error": f"Unable to honor the configured time_series validation_plan: {exc}"}
-        X_train = X_train.iloc[order].reset_index(drop=True)
-        y_train = y_train.iloc[order].reset_index(drop=True)
-        split_metadata["cv_strategy"] = "time_series_grouped_by_timestamp"
-        split_metadata["cv_splits"] = validation_plan["n_splits"]
-        split_metadata["cv_order_column"] = time_column
-        split_metadata["cv_gap_periods"] = validation_plan.get("gap_periods", 0)
-        split_metadata["cv_unique_periods"] = int(ordered_times.nunique())
-    elif split_metadata["strategy"] == "group":
-        group_col = split_metadata.get("parameters", {}).get("group_col")
-        groups = train_df[group_col]
+        })
+    time_column = plan["time_column"]
+    if time_column not in train_df.columns:
+        raise _Stop({"error": f"Validation time column '{time_column}' is absent from the saved training split."})
+    try:
+        splitter, order = walk_forward(train_df, time_column, plan["n_splits"], plan.get("gap_periods", 0))
+    except (TypeError, ValueError) as exc:
+        raise _Stop({"error": f"Unable to honor the configured time_series validation_plan: {exc}"})
+    return splitter, order, {
+        "cv_strategy": "time_series_grouped_by_timestamp",
+        "cv_splits": plan["n_splits"],
+        "cv_order_column": time_column,
+        "cv_gap_periods": plan.get("gap_periods", 0),
+        "cv_unique_periods": len(splitter._unique_times),
+    }
+
+
+def _split_folds(train_df: pd.DataFrame, split_metadata: dict):
+    """Tuning folds that respect the outer split: splitter, groups, and how to record them."""
+    if split_metadata["strategy"] == "group":
+        groups = train_df[split_metadata["parameters"]["group_col"]]
         n_splits = min(5, int(groups.nunique()))
         if n_splits < 2:
-            return {"error": "Group-aware tuning requires at least two training groups."}
-        cv_splitter = GroupKFold(n_splits=n_splits)
-        cv_groups = groups.to_numpy()
-        split_metadata["cv_strategy"] = "group_kfold"
-        split_metadata["cv_splits"] = n_splits
-    elif split_metadata["strategy"] == "temporal":
-        n_splits = min(5, len(X_train) - 1)
+            raise _Stop({"error": "Group-aware tuning requires at least two training groups."})
+        return GroupKFold(n_splits=n_splits), groups.to_numpy(), {"cv_strategy": "group_kfold", "cv_splits": n_splits}
+    if split_metadata["strategy"] == "temporal":
+        n_splits = min(5, len(train_df) - 1)
         if n_splits < 2:
-            return {"error": "Time-aware tuning requires at least three training rows."}
-        cv_splitter = TimeSeriesSplit(n_splits=n_splits)
-        split_metadata["cv_strategy"] = "time_series"
-        split_metadata["cv_splits"] = n_splits
-    evaluation_use = None
-    evaluation_use_recorded = False
-    evaluation_reuse_count = 0
-    model_id = None
-    try:
-        training_started = time.perf_counter()
-        with warnings.catch_warnings(record=True) as raised:
-            warnings.simplefilter("always")
-            result = core_train()(
-                selected_task, selected_model, X_train, y_train,
-                tune=tune,
-                params=params,
-                preset=policy.preset,
-                n_trials=resolved_n_trials,
-                timeout=resolved_timeout,
-                crossval=policy.crossval or cv_splitter is not None,
-                cv_splitter=cv_splitter if tune else None,
-                cv_groups=cv_groups if tune else None,
-                metric=metric,
-                metric_direction=metric_direction,
-                search_space=search_space,
-                search_space_mode=search_space_mode,
+            raise _Stop({"error": "Time-aware tuning requires at least three training rows."})
+        return TimeSeriesSplit(n_splits=n_splits), None, {"cv_strategy": "time_series", "cv_splits": n_splits}
+    return None, None, {}
+
+
+def _fit(*args, **kwargs):
+    """Train, turning convergence warnings into notes for the user."""
+    notes = []
+    with warnings.catch_warnings(record=True) as raised:
+        warnings.simplefilter("always")
+        result = core_train()(*args, **kwargs)
+    for item in raised:
+        if issubclass(item.category, ConvergenceWarning):
+            notes.append(
+                "The model stopped before it fully settled, so its score may change a little if you train again "
+                "with a higher max_iter."
             )
-        for item in raised:
-            if issubclass(item.category, ConvergenceWarning):
-                target_warnings.append(
-                    "The model stopped before it fully settled, so its score may change a little if you train again "
-                    "with a higher max_iter."
-                )
-            else:
-                warnings.warn_explicit(item.message, item.category, item.filename, item.lineno)
-        best_params = result.best_params
-        training_wall_seconds = time.perf_counter() - training_started
-        model_id = f"run_{uuid.uuid4().hex[:12]}"
-        evaluation_frame = pd.concat([X_test, y_test.rename(target)], axis=1)
-        evaluation_use = EvaluationUse(
-            use_id=f"eval_{uuid.uuid4().hex[:12]}", sid=sid, model_id=model_id,
-            dataset_fingerprint=file_sha256(file),
-            evaluation_fingerprint=rowset_fingerprint(evaluation_frame),
-            target_column=target, purpose="selection", status="started",
-            created_at=pd.Timestamp.now(tz="UTC").isoformat(),
-            split_id=split_metadata.get("split_id"),
-            experiment_id=active_spec["experiment_id"] if active_spec else None,
-            spec_version=active_spec["version"] if active_spec else None,
-        )
-        evaluation_reuse_count = save_evaluation_use(evaluation_use)
-        evaluation_use_recorded = True
-        metrics = result.evaluate(X_test, y_test)
-        direction = (
-            result.study.direction.name.lower()
-            if result.study is not None
-            else resolve_scorer(metric)[2] if metric is not None and not tune
-            else ("minimize" if selected_task == "regression" else "maximize")
-        )
-        selection_metric = metric or ("accuracy" if selected_task == "classification" else "rmse")
-        requested_direction = (metric_direction or "").strip().lower()
-        direction_aliases = {
-            "max": "maximize", "maximize": "maximize", "higher": "maximize",
-            "higher_is_better": "maximize", "min": "minimize", "minimize": "minimize",
-            "lower": "minimize", "lower_is_better": "minimize",
-        }
-        selection_direction = direction_aliases.get(requested_direction) or {
-            "accuracy": "maximize", "balanced_accuracy": "maximize",
-            "f1": "maximize", "roc_auc": "maximize",
-            "rmse": "minimize", "mse": "minimize", "mae": "minimize", "r2": "maximize",
-        }.get(selection_metric, direction)
-        metric_key = {"f1": "f1_weighted"}.get(selection_metric, selection_metric)
-        if metric_key not in metrics:
-            metrics[metric_key] = float(result.score(X_test, y_test))
-        evaluation = _baseline_evaluation(
-            selected_task, y_train, y_test, metrics,
-            selection_metric=selection_metric,
-            selection_direction=selection_direction,
-        )
-        if not split_id:
-            evaluation["warnings"].append(
-                f"No split was chosen, so the test rows are a {split_metadata['strategy']} 20% of the file. If several "
-                "rows belong to one person or thing, or rows follow time order, split by that column instead: "
-                "--group-col or --time-col on the command line, stratum_split for agents."
-            )
-        if not active_spec and not audit_artifacts:
-            evaluation["warnings"].append(
-                "Pre-training audit was not assessed. This exploratory run may include unreviewed leakage or ID features."
-            )
-        if evaluation_reuse_count:
-            evaluation["warnings"].append(
-                "This source dataset or exact evaluation rows were used in an earlier evaluation; treat the score as selection evidence, not an untouched final result."
-            )
-        predictions = np.asarray(result.predict(X_test))
-        if selected_task == "regression":
-            evaluation["residuals"] = residual_summary(y_test, predictions)
-            if evaluation["residuals"]["abs_error_vs_prediction_spearman"] is not None and abs(
-                evaluation["residuals"]["abs_error_vs_prediction_spearman"]
-            ) >= 0.5:
-                evaluation["warnings"].append(
-                    "Absolute error is strongly associated with prediction magnitude; inspect errors across the prediction range."
-                )
         else:
-            scores = None
-            try:
-                scores = np.asarray(result.predict_proba(X_test))
-            except (AttributeError, NotImplementedError, RuntimeError, ValueError):
-                pass
-            evaluation["calibration_bins"] = calibration_bins(y_test, scores)
-        evaluation["warnings"].extend(dict.fromkeys(target_warnings))
-        evaluation["warnings"].extend(
-            warning for warning in evaluation_warnings(
-                selected_task, y_test, metrics, scores if selected_task == "classification" else None
-            ) if warning not in evaluation["warnings"]
-        )
-        evaluation["operational"] = {
-            "training_wall_seconds": float(training_wall_seconds),
-            "inference_timing": inference_timing(result.predict, X_test),
-        }
-        top_features = result.get_feature_importance(X_test, y_test)[:20]
-        tree_summary = _error_summary(result, X_test, y_test, selected_task)
-    except Exception as exc:
-        if evaluation_use_recorded:
-            finalize_evaluation_use(sid, evaluation_use.use_id, "failed")
-        return {"error": f"Training failed: {type(exc).__name__}: {exc}"}
-    if evaluation_use_recorded:
-        finalize_evaluation_use(sid, evaluation_use.use_id, "completed")
+            warnings.warn_explicit(item.message, item.category, item.filename, item.lineno)
+    return result, notes
+
+
+def _holdout_evaluation(
+    result, task: str, y_train, X_test, y_test, metrics: dict, metric: str, direction: str, notes: list[str]
+) -> dict:
+    """Everything the test rows say about the model; `notes` are warnings found before scoring."""
+    evaluation = _baseline_evaluation(
+        task, y_train, y_test, metrics, selection_metric=metric, selection_direction=direction
+    )
+    found = evaluation["warnings"]
+    found.extend(notes)
+    predictions = np.asarray(result.predict(X_test))
+    scores = None
+    if task == "regression":
+        evaluation["residuals"] = residual_summary(y_test, predictions)
+        association = evaluation["residuals"]["abs_error_vs_prediction_spearman"]
+        if association is not None and abs(association) >= 0.5:
+            found.append(
+                "Absolute error is strongly associated with prediction magnitude; inspect errors across the prediction range."
+            )
+    else:
+        try:
+            scores = np.asarray(result.predict_proba(X_test))
+        except (AttributeError, NotImplementedError, RuntimeError, ValueError):
+            pass
+        evaluation["calibration_bins"] = calibration_bins(y_test, scores)
+    found.extend(evaluation_warnings(task, y_test, metrics, scores))
+    evaluation["warnings"] = list(dict.fromkeys(found))
+    return evaluation
+
+
+def _save_model(result, model_id: str) -> Path:
     model_dir = stratum_home() / "models"
     model_dir.mkdir(parents=True, exist_ok=True)
     artifact_path = model_dir / f"{model_id}.joblib"
@@ -799,12 +549,211 @@ def run_train(
         os.replace(staged_path, artifact_path)
     finally:
         staged_path.unlink(missing_ok=True)
+    return artifact_path
+
+
+def _track(sid: str, model_id: str, metrics: dict, metadata: dict) -> dict:
+    """Log the finished run to MLflow, when that is switched on."""
+    policy, provenance = metadata["training_policy"], metadata["provenance"]
+    split, selection = metadata["split_metadata"], policy["selection"]
+    assurance = policy.get("assurance") or {}
+    return MLflowTrackingProvider().log_run(
+        model_id=model_id, model_path=metadata["artifact_path"], metrics=metrics,
+        parameters={
+            "model_name": metadata["model_name"], "task": metadata["task"],
+            "selection_metric": selection["metric"],
+            "metric_direction": selection["direction"],
+            **(metadata["best_params"] or {}),
+        },
+        tags={
+            "stratum_sid": sid,
+            "stratum_experiment_id": assurance.get("experiment_id", ""),
+            "stratum_spec_version": assurance.get("spec_version", ""),
+            "stratum_assessment_id": assurance.get("assessment_id", ""),
+        },
+        manifest={
+            "stratum_model_id": model_id,
+            "sid": sid,
+            "experiment_id": assurance.get("experiment_id"),
+            "spec_version": assurance.get("spec_version"),
+            "assessment_id": assurance.get("assessment_id"),
+            "model_name": metadata["model_name"],
+            "task": metadata["task"],
+            "target_column": metadata["target_col"],
+            "feature_names": metadata["feature_names"],
+            "feature_dtypes": metadata["feature_dtypes"],
+            "dataset_sha256": (provenance.get("dataset") or {}).get("sha256"),
+            "artifact_sha256": (provenance.get("artifact") or {}).get("sha256"),
+            "environment": provenance.get("environment"),
+            "split": {
+                "id": split.get("split_id"),
+                "strategy": split.get("strategy"),
+                "train_fingerprint": split.get("train_row_fingerprint"),
+                "test_fingerprint": split.get("test_row_fingerprint"),
+            },
+            "selection": selection,
+        },
+    )
+
+
+def run_train(
+    file: str,
+    target: str,
+    model: str = "auto",
+    task: str = "auto",
+    sid: str | None = None,
+    split_id: str | None = None,
+    experiment_id: str | None = None,
+    metric: str | None = None,
+    metric_direction: str | None = None,
+    search_space: dict | None = None,
+    search_space_mode: str = "replace",
+    params: dict | None = None,
+    n_trials: int | None = None,
+    timeout: int | None = None,
+    exclude_features: list[str] | None = None,
+    audit_mode: str = "required",
+) -> dict:
+    try:
+        return _train(**locals())
+    except _Stop as stop:
+        return stop.reply
+
+
+def _train(
+    file, target, model, task, sid, split_id, experiment_id, metric, metric_direction, search_space,
+    search_space_mode, params, n_trials, timeout, exclude_features, audit_mode,
+) -> dict:
+    _check_arguments(audit_mode, exclude_features, n_trials, timeout, search_space, search_space_mode, params)
+    tune = _is_tuned(params, search_space)
+    df, notes, error = load_labeled(file, target)
+    if error:
+        return error
+    if split_id and not sid:
+        existing_session = get_session_by_file(file)
+        if not existing_session:
+            return {"error": "Pass the sid returned by stratum_split when training with split_id."}
+        sid = existing_session["sid"]
+    sid, error = ensure_session(sid, file, target)
+    if error:
+        return error
+    active_spec, active_assessment = _approved_experiment(sid, file, split_id, experiment_id)
+    if active_spec:
+        _check_matches_spec(active_spec, target, task, metric, metric_direction)
+        task, metric = active_spec["task"], active_spec["primary_metric"]
+        metric_direction = active_spec["metric_direction"]
+
+    if split_id:
+        train_df, test_df, split_metadata, error = _load_saved_split(file, target, sid, split_id)
+        if error:
+            return error
+    try:
+        # The whole target settles the task; the training rows alone set the model and budget.
+        task = core_policy()(df[target], len(df), task=task, model=model).task
+        if not split_id:
+            train_df, test_df, split_metadata = _default_split(df, target, task, file)
+        policy = core_policy()(train_df[target], len(train_df), task=task, model=model)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    n_trials = policy.n_trials if n_trials is None else n_trials
+    timeout = policy.timeout if timeout is None else timeout
+
+    feature_columns = _select_features(
+        [col for col in train_df.columns if col not in (target, split_metadata.get("excluded_feature"))],
+        active_spec, exclude_features, sid,
+    )
+    audit_artifacts = _audit_features(sid, file, target, feature_columns, active_spec, audit_mode)
+    X_train, y_train = train_df[feature_columns], train_df[target]
+    X_test, y_test = test_df[feature_columns], test_df[target]
+    if task == "classification":
+        _check_classes(y_train, metric, sid)
+
+    validation_plan = (active_spec or {}).get("validation_plan")
+    if validation_plan is not None:
+        cv_splitter, order, folds = _time_folds(train_df, validation_plan, split_metadata["strategy"])
+        cv_groups = None
+        X_train = X_train.iloc[order].reset_index(drop=True)
+        y_train = y_train.iloc[order].reset_index(drop=True)
+    else:
+        cv_splitter, cv_groups, folds = _split_folds(train_df, split_metadata)
+    split_metadata.update(folds)
+    crossval = policy.crossval or cv_splitter is not None
+
+    selection_metric = metric or ("accuracy" if task == "classification" else "rmse")
+    model_id = f"run_{uuid.uuid4().hex[:12]}"
+    evaluation_use = None
+    try:
+        training_started = time.perf_counter()
+        result, fit_notes = _fit(
+            task, policy.model, X_train, y_train,
+            tune=tune,
+            params=params,
+            preset=policy.preset,
+            n_trials=n_trials,
+            timeout=timeout,
+            crossval=crossval,
+            cv_splitter=cv_splitter if tune else None,
+            cv_groups=cv_groups if tune else None,
+            metric=metric,
+            metric_direction=metric_direction,
+            search_space=search_space,
+            search_space_mode=search_space_mode,
+        )
+        training_wall_seconds = time.perf_counter() - training_started
+        direction = normalize_direction(metric_direction) if metric_direction else resolve_scorer(selection_metric)[2]
+        planned_use = EvaluationUse(
+            use_id=f"eval_{uuid.uuid4().hex[:12]}", sid=sid, model_id=model_id,
+            dataset_fingerprint=file_sha256(file),
+            evaluation_fingerprint=rowset_fingerprint(pd.concat([X_test, y_test], axis=1)),
+            target_column=target, purpose="selection", status="started",
+            created_at=pd.Timestamp.now(tz="UTC").isoformat(),
+            split_id=split_metadata.get("split_id"),
+            experiment_id=active_spec["experiment_id"] if active_spec else None,
+            spec_version=active_spec["version"] if active_spec else None,
+        )
+        prior_uses = save_evaluation_use(planned_use)
+        evaluation_use = planned_use
+        metrics = result.evaluate(X_test, y_test)
+        if metric_key(selection_metric) not in metrics:
+            metrics[metric_key(selection_metric)] = float(result.score(X_test, y_test))
+        cautions = []
+        if not split_id:
+            cautions.append(
+                f"No split was chosen, so the test rows are a {split_metadata['strategy']} 20% of the file. If rows follow "
+                "time order, or one person has several, use --time-col or --group-col (agents: stratum_split)."
+            )
+        if not active_spec and not audit_artifacts:
+            cautions.append(
+                "Pre-training audit was not assessed. This exploratory run may include unreviewed leakage or ID features."
+            )
+        if prior_uses:
+            cautions.append(
+                "This source dataset or exact evaluation rows were used in an earlier evaluation; treat the score as selection evidence, not an untouched final result."
+            )
+        evaluation = _holdout_evaluation(
+            result, task, y_train, X_test, y_test, metrics, selection_metric, direction,
+            cautions + notes + fit_notes,
+        )
+        evaluation["operational"] = {
+            "training_wall_seconds": float(training_wall_seconds),
+            "inference_timing": inference_timing(result.predict, X_test),
+        }
+        top_features = result.get_feature_importance(X_test, y_test)[:20]
+        tree_summary = _error_summary(result, X_test, y_test, task)
+    except Exception as exc:
+        if evaluation_use:
+            finalize_evaluation_use(sid, evaluation_use.use_id, "failed")
+        return {"error": f"Training failed: {type(exc).__name__}: {exc}"}
+    finalize_evaluation_use(sid, evaluation_use.use_id, "completed")
+
+    artifact_path = _save_model(result, model_id)
+    best_params = result.best_params
     top5 = result.summarize_trials()
     training_policy = policy.to_dict()
     training_policy["tuned"] = tune
     training_policy["fixed_params"] = params
-    training_policy["n_trials"] = resolved_n_trials if tune else 0
-    training_policy["timeout"] = resolved_timeout if tune else None
+    training_policy["n_trials"] = n_trials if tune else 0
+    training_policy["timeout"] = timeout if tune else None
     result_metadata = getattr(result, "metadata", {}) or {}
     training_policy["search_space_source"] = result_metadata.get(
         "search_space_source", "custom" if search_space is not None else "model_default"
@@ -826,11 +775,11 @@ def run_train(
     }
     training_policy["selection"] = {
         "metric": selection_metric,
-        "direction": selection_direction,
+        "direction": direction,
         "cv_strategy": (
             split_metadata.get("cv_strategy", "configured_by_training_policy") if tune else "not_tuned"
         ),
-        "cross_validation_enabled": tune and bool(policy.crossval or cv_splitter is not None),
+        "cross_validation_enabled": tune and bool(crossval),
     }
     if active_spec:
         if validation_plan is not None:
@@ -847,8 +796,8 @@ def run_train(
         feature_names=feature_columns,
         split_metadata=split_metadata,
         training_policy=training_policy,
-        model_name=selected_model,
-        task=selected_task,
+        model_name=policy.model,
+        task=task,
         best_params=best_params,
         preprocessing=result.get_pipeline_spec(),
         metrics=metrics,
@@ -870,7 +819,7 @@ def run_train(
         },
     ]
     metadata = {
-        "model_name": selected_model, "task": selected_task, "best_params": best_params,
+        "model_name": policy.model, "task": task, "best_params": best_params,
         "top_features": top_features, "decision_tree_summary": tree_summary, "optuna_top5": top5,
         "dataset_path": str(Path(file).expanduser().resolve()), "target_col": target,
         "feature_names": feature_columns,
@@ -881,51 +830,14 @@ def run_train(
         "split_metadata": split_metadata,
         "evaluation": evaluation,
         "evaluation_use": {
-            "use_id": evaluation_use.use_id if evaluation_use else None,
-            "purpose": evaluation_use.purpose if evaluation_use else None,
-            "status": "completed" if evaluation_use else "not_recorded",
-            "prior_uses": evaluation_reuse_count,
+            "use_id": evaluation_use.use_id,
+            "purpose": evaluation_use.purpose,
+            "status": "completed",
+            "prior_uses": prior_uses,
         },
         "provenance": provenance,
     }
-    assurance_tags = (training_policy.get("assurance") or {})
-    tracking = MLflowTrackingProvider().log_run(
-        model_id=model_id, model_path=str(artifact_path), metrics=metrics,
-        parameters={
-            "model_name": selected_model, "task": selected_task,
-            "selection_metric": selection_metric,
-            "metric_direction": selection_direction,
-            **(best_params or {}),
-        },
-        tags={
-            "stratum_sid": sid,
-            "stratum_experiment_id": assurance_tags.get("experiment_id", ""),
-            "stratum_spec_version": assurance_tags.get("spec_version", ""),
-            "stratum_assessment_id": assurance_tags.get("assessment_id", ""),
-        },
-        manifest={
-            "stratum_model_id": model_id,
-            "sid": sid,
-            "experiment_id": assurance_tags.get("experiment_id"),
-            "spec_version": assurance_tags.get("spec_version"),
-            "assessment_id": assurance_tags.get("assessment_id"),
-            "model_name": selected_model,
-            "task": selected_task,
-            "target_column": target,
-            "feature_names": feature_columns,
-            "feature_dtypes": metadata["feature_dtypes"],
-            "dataset_sha256": (provenance.get("dataset") or {}).get("sha256"),
-            "artifact_sha256": (provenance.get("artifact") or {}).get("sha256"),
-            "environment": provenance.get("environment"),
-            "split": {
-                "id": split_metadata.get("split_id"),
-                "strategy": split_metadata.get("strategy"),
-                "train_fingerprint": split_metadata.get("train_row_fingerprint"),
-                "test_fingerprint": split_metadata.get("test_row_fingerprint"),
-            },
-            "selection": training_policy.get("selection"),
-        },
-    )
+    tracking = _track(sid, model_id, metrics, metadata)
     metadata["tracking"] = tracking
     save_run(sid, model_id, result, metrics, metadata=metadata, artifacts=artifacts)
     best = top5[0] if top5 else None
@@ -935,7 +847,7 @@ def run_train(
         else "No tuning: the model was fitted once with the given params."
     )
     return {
-        "model_id": model_id, "sid": sid, "model_name": selected_model, "task": selected_task,
+        "model_id": model_id, "sid": sid, "model_name": policy.model, "task": task,
         "metrics": metrics, "top_features": top_features, "best_params": best_params,
         "decision_tree_summary": tree_summary, "optuna_summary": optuna_summary,
         "model_path": str(artifact_path), "training_policy": training_policy,
