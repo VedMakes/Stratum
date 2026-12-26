@@ -132,8 +132,8 @@ def _parser() -> argparse.ArgumentParser:
     report = commands.add_parser("report", help="Generate a JSON or HTML session report.")
     report.add_argument("--sid")
     report.add_argument("--file")
-    report.add_argument("--format", choices=["json", "html"], default="json")
-    report.add_argument("--output", help="Optional output file; HTML defaults to stdout.")
+    report.add_argument("--format", choices=["json", "html"], help="Default: html if --output ends in .html, else json.")
+    report.add_argument("--output", help="Optional output file; without it the report is printed.")
 
     artifacts = commands.add_parser("artifacts", help="List artifacts recorded for a session.")
     artifacts.add_argument("--sid")
@@ -222,10 +222,12 @@ def _execute(args: argparse.Namespace) -> dict:
         from .tools.tool_train import run_train
 
         try:
+            option = "--search-space"
             search_space = json.loads(args.search_space) if args.search_space else None
+            option = "--params"
             params = json.loads(args.params) if args.params else None
         except json.JSONDecodeError as exc:
-            return {"error": f"Invalid --search-space JSON: {exc}"}
+            return {"error": f"Invalid {option} JSON: {exc}"}
 
         from .first_look import keep_features, session_for
 
@@ -337,10 +339,13 @@ def main(argv: list[str] | None = None) -> int:
         result = trace.attach(result)
     except Exception as exc:
         result = {"error": f"{type(exc).__name__}: {exc}"}
-    if args.command == "report" and args.format == "html" and "error" not in result:
+    if args.command == "report" and args.format is None:
+        args.format = "html" if (args.output or "").lower().endswith((".html", ".htm")) else "json"
+    if args.command == "report" and (args.output or args.format == "html") and "error" not in result:
         from .html_report import render_report_html
 
-        output = render_report_html(result)
+        output = (render_report_html(result) if args.format == "html"
+                  else json.dumps(result, indent=2, ensure_ascii=False, default=str) + "\n")
         if args.output:
             path = Path(args.output).expanduser()
             if path.exists():
@@ -349,7 +354,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(output, encoding="utf-8")
-            print(f"Wrote {path}. Open it in a browser." if readable else json.dumps({"output_path": str(path)}))
+            opening = " Open it in a browser." if args.format == "html" else ""
+            print(f"Wrote {path}.{opening}" if readable else json.dumps({"output_path": str(path)}))
         else:
             sys.stdout.write(output)
         return 0

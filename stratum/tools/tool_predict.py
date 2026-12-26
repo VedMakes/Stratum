@@ -4,26 +4,15 @@ import os
 import uuid
 from pathlib import Path
 
-import joblib
 import numpy as np
 import pandas as pd
 
 from ..common import json_safe, load_csv, tool
 from ..data.contracts import compare_to_contract
-from ..provenance import verify_run_artifact
 from ..session import get_artifacts_by_kind, save_artifact
-from .eval_common import find_run, match_positive_label, select_positive, stop_if_blocked
+from .eval_common import find_run, load_run_model, match_positive_label, select_positive, stop_if_blocked
 from .tool_operating_point import latest_operating_point
 from .tool_schema_check import latest_contract
-
-
-def _confidence(estimator, X: pd.DataFrame, predictions: np.ndarray) -> list[float | None]:
-    if not hasattr(estimator, "predict_proba"):
-        return [None] * len(predictions)
-    probabilities = np.asarray(estimator.predict_proba(X))
-    if probabilities.ndim != 2 or probabilities.shape[0] != len(predictions):
-        return [None] * len(predictions)
-    return [float(value) for value in probabilities.max(axis=1)]
 
 
 def _is_own_predictions_file(path: Path) -> bool:
@@ -42,11 +31,11 @@ def run_predict(
 ) -> dict:
     run = find_run(model_id, sid)
     stop_if_blocked(run["sid"], "Prediction")
-    if not run.get("artifact_path"):
-        return {"error": f"Model '{model_id}' has no fitted artifact path."}
-    integrity = verify_run_artifact(run)
-    if "error" in integrity:
-        return integrity
+    if run["task"] != "classification" and (
+        positive_label is not None or threshold is not None or top_k is not None
+    ):
+        return {"error": "positive_label, threshold and top_k apply only to classification models."}
+    run, estimator = load_run_model(model_id, sid)
 
     if max_rows is None:
         max_rows = 10 if output_path else 100
@@ -79,6 +68,15 @@ def run_predict(
     unknown = [name for name in output_columns or [] if name not in df.columns]
     if unknown:
         return {"error": f"output_columns not found in the input CSV: {unknown}"}
+    taken = [
+        name for name in (df.columns if output_columns is None else output_columns)
+        if name in {"prediction", "confidence", "positive_probability"}
+    ]
+    if saved_path and taken:
+        return {"error": (
+            f"The input already has {taken}, which the saved predictions would replace. "
+            "Rename them in the input, or leave them out with output_columns."
+        )}
     contract = latest_contract(run["sid"], model_id)
     schema_warnings = [
         issue["message"] for issue in compare_to_contract(contract, df)["warnings"]
@@ -86,10 +84,8 @@ def run_predict(
     ] if contract else []
 
     try:
-        estimator = joblib.load(integrity["artifact_path"])
         X = df[features].copy()
         predictions = np.asarray(estimator.predict(X))
-        confidence = _confidence(estimator, X, predictions)
         classes = np.asarray(getattr(estimator, "classes_", [])).tolist()
         probabilities = (
             np.asarray(estimator.predict_proba(X), dtype=float)
@@ -98,16 +94,13 @@ def run_predict(
     except Exception as exc:
         return {"error": f"Prediction failed: {type(exc).__name__}: {exc}"}
 
-    if run["task"] != "classification" and (
-        positive_label is not None or threshold is not None or top_k is not None
-    ):
-        return {"error": "positive_label, threshold and top_k apply only to classification models."}
     try:
         positive = match_positive_label(classes, positive_label)
     except ValueError as exc:
         return {"error": str(exc)}
+    confidence = [None] * len(df) if probabilities is None else probabilities.max(axis=1).tolist()
     positive_probability = None
-    if positive is not None and probabilities is not None and probabilities.shape == (len(df), len(classes)):
+    if positive is not None and probabilities is not None:
         positive_probability = probabilities[:, classes.index(positive)]
     if threshold is not None or top_k is not None:
         if len(classes) != 2 or positive_probability is None:
@@ -121,7 +114,7 @@ def run_predict(
         # Confidence describes the returned label, which the rule may have changed.
         confidence = np.where(is_positive, positive_probability, 1 - positive_probability).tolist()
 
-    warnings = integrity["warnings"] + schema_warnings
+    warnings = run["integrity_warnings"] + schema_warnings
     saved_rule = latest_operating_point(run) if run["task"] == "classification" else None
     if saved_rule and saved_rule != {"positive_label": positive, "threshold": threshold, "top_k": top_k}:
         warnings.append(f"These predictions do not use the operating point saved for this model: {saved_rule}")

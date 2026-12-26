@@ -6,23 +6,11 @@ from typing import Any
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.metrics import (
-    accuracy_score,
-    average_precision_score,
-    balanced_accuracy_score,
-    brier_score_loss,
-    confusion_matrix,
-    f1_score,
-    mean_absolute_error,
-    mean_squared_error,
-    precision_score,
-    r2_score,
-    recall_score,
-    roc_auc_score,
-)
+from sklearn.metrics import confusion_matrix
 
 from ..columns import labeled_rows
 from ..common import Stop
+from ..ml.metrics import classification_metrics, regression_metrics
 from ..provenance import verify_run_artifact
 from ..session import get_run, get_workflow_blockers
 
@@ -143,69 +131,6 @@ def inference_timing(predictor, X: pd.DataFrame, repeats: int = 5, max_rows: int
     }
 
 
-def classification_metrics(y_true, y_pred, y_score=None, class_labels=None) -> dict:
-    y_true = np.asarray(y_true)
-    y_pred = np.asarray(y_pred)
-    labels = list(class_labels) if class_labels is not None else list(pd.unique(y_true))
-    precision = precision_score(y_true, y_pred, labels=labels, average=None, zero_division=0)
-    recall = recall_score(y_true, y_pred, labels=labels, average=None, zero_division=0)
-    f1 = f1_score(y_true, y_pred, labels=labels, average=None, zero_division=0)
-    support = np.asarray([(y_true == label).sum() for label in labels])
-    metrics = {
-        "accuracy": float(accuracy_score(y_true, y_pred)),
-        "balanced_accuracy": float(balanced_accuracy_score(y_true, y_pred)),
-        "f1_weighted": float(f1_score(y_true, y_pred, average="weighted", zero_division=0)),
-        "precision_weighted": float(precision_score(y_true, y_pred, average="weighted", zero_division=0)),
-        "recall_weighted": float(recall_score(y_true, y_pred, average="weighted", zero_division=0)),
-        "per_class": {
-            str(label): {
-                "precision": float(precision[index]),
-                "recall": float(recall[index]),
-                "f1": float(f1[index]),
-                "support": int(support[index]),
-            }
-            for index, label in enumerate(labels)
-        },
-    }
-    if y_score is not None:
-        y_score = np.asarray(y_score)
-        try:
-            if y_score.ndim != 2 or y_score.shape[1] != len(labels):
-                return metrics
-            if len(labels) == 2:
-                positive = labels[1]
-                metrics["positive_class"] = str(positive)
-                binary_true = (y_true == positive).astype(int)
-                metrics["pr_auc"] = float(average_precision_score(binary_true, y_score[:, 1]))
-                metrics["brier_score"] = float(brier_score_loss(binary_true, y_score[:, 1]))
-                try:
-                    metrics["roc_auc"] = float(roc_auc_score(binary_true, y_score[:, 1]))
-                except ValueError:
-                    pass
-            elif len(labels) > 2:
-                one_hot = np.column_stack([y_true == label for label in labels]).astype(float)
-                metrics["brier_score"] = float(np.mean(np.sum((y_score - one_hot) ** 2, axis=1)))
-                try:
-                    metrics["roc_auc_ovr_weighted"] = float(
-                        roc_auc_score(y_true, y_score, labels=labels, multi_class="ovr", average="weighted")
-                    )
-                except ValueError:
-                    pass
-        except ValueError:
-            pass
-    return metrics
-
-
-def regression_metrics(y_true, y_pred) -> dict:
-    mse = float(mean_squared_error(y_true, y_pred))
-    return {
-        "mae": float(mean_absolute_error(y_true, y_pred)),
-        "mse": mse,
-        "rmse": float(np.sqrt(mse)),
-        "r2": float(r2_score(y_true, y_pred)),
-    }
-
-
 def evaluate_predictions(task: str, y_true, y_pred, y_score=None, class_labels=None) -> dict:
     if task == "regression":
         return regression_metrics(y_true, y_pred)
@@ -213,7 +138,7 @@ def evaluate_predictions(task: str, y_true, y_pred, y_score=None, class_labels=N
 
 
 def confusion_summary(y_true, y_pred) -> dict:
-    labels = sorted(pd.Series(y_true).dropna().unique().tolist())
+    labels = np.unique(np.concatenate([np.asarray(y_true), np.asarray(y_pred)])).tolist()
     matrix = confusion_matrix(y_true, y_pred, labels=labels)
     return {
         "labels": [str(label) for label in labels],

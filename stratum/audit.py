@@ -115,3 +115,25 @@ def inspect_dataframe(df: pd.DataFrame, target: str) -> tuple[list[dict], dict]:
         "datetime_columns": sorted(datetime_columns),
     }
     return flags, stats
+
+
+def conflicting_labels(df: pd.DataFrame, target: str) -> dict | None:
+    """How often identical feature values carry different labels, or None."""
+    features = [col for col in df.columns if col != target]
+    if not features:
+        return None
+    grouped = df.groupby(features, dropna=False, sort=False)[target]
+    labels = grouped.nunique(dropna=True)
+    conflicts = labels[labels > 1]
+    if conflicts.empty:
+        return None
+    return {
+        "severity": "medium",
+        "count": int(len(conflicts)),
+        "affected_rows": int(grouped.size().reindex(conflicts.index).sum()),
+        "reasoning": (
+            "Identical observed feature values map to multiple labels. This can be "
+            "normal outcome uncertainty; review row identity and label provenance "
+            "before treating it as a data error."
+        ),
+    }

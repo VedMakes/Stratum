@@ -60,7 +60,7 @@ def run_engineer(
                 "leakage_risk": str(proposal.get("leakage_risk", "low")),
                 "code": f"df[{name!r}] = {formula}",
             })
-        except (KeyError, SyntaxError, TypeError, ValueError):
+        except (AttributeError, KeyError, SyntaxError, TypeError, ValueError):
             continue
     output = None
     if apply and valid:
@@ -70,7 +70,9 @@ def run_engineer(
             engineered[item["name"]] = evaluate_formula(features, item["formula"])
             features[item["name"]] = engineered[item["name"]]
         source = Path(file).expanduser().resolve()
-        output = source.with_name(f"{source.stem}_engineered.csv")
+        output, number = source.with_name(f"{source.stem}_engineered.csv"), 2
+        while output.exists():  # Never replace a file: it may be the user's own.
+            output, number = source.with_name(f"{source.stem}_engineered_{number}.csv"), number + 1
         engineered.to_csv(output, index=False)
         save_artifact(
             sid,

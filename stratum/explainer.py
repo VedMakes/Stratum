@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 
 
@@ -91,39 +92,4 @@ def call_llm(system: str, user: str, max_tokens: int = 600) -> str:
 
 
 async def call_llm_async(system: str, user: str, max_tokens: int = 600) -> str:
-    provider = _provider()
-    api_key = _api_key(provider)
-    model = _model(provider)
-    if provider == "anthropic":
-        import anthropic
-
-        client = anthropic.AsyncAnthropic(api_key=api_key)
-        response = await client.messages.create(
-            model=model,
-            max_tokens=max_tokens,
-            system=system,
-            messages=[{"role": "user", "content": user[:USER_LIMIT]}],
-        )
-        return _anthropic_text(response)
-    if provider == "openai":
-        from openai import AsyncOpenAI
-
-        client = AsyncOpenAI(api_key=api_key)
-        response = await client.chat.completions.create(
-            model=model,
-            max_tokens=max_tokens,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user[:USER_LIMIT]},
-            ],
-        )
-        return response.choices[0].message.content or ""
-    raise _unsupported(provider)
-
-
-def call_claude(system: str, user: str, max_tokens: int = 600) -> str:
-    return call_llm(system, user, max_tokens=max_tokens)
-
-
-async def call_claude_async(system: str, user: str, max_tokens: int = 600) -> str:
-    return await call_llm_async(system, user, max_tokens=max_tokens)
+    return await asyncio.to_thread(call_llm, system, user, max_tokens)

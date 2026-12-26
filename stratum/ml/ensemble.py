@@ -122,6 +122,7 @@ class Ensemble:
             if self.test is not None and self.y_test is not None
             else np.nan
         )
+        self.candidates_ = []
         self._set_best(EnsembleCandidate(selected, strategy, score))
         return self
 
@@ -343,13 +344,15 @@ class Ensemble:
         return any(self._model_uses_cuda(model) for model in models)
 
     def _model_uses_cuda(self, model):
-        if bool(getattr(model, "_enable_CUDA", False)):
-            return True
-        wrapped = getattr(model, "model", None)
-        if wrapped is not None and bool(getattr(wrapped, "_enable_CUDA", False)):
-            return True
-        unwrapped = self._unwrap_model(model)
-        return bool(getattr(unwrapped, "_enable_CUDA", False))
+        return bool(self._model_attribute(model, "_enable_CUDA"))
+
+    def _model_attribute(self, model, name):
+        """The first non-empty value of `name` on the model, the model it wraps, or its fitted estimator."""
+        for owner in (model, getattr(model, "model", None), self._unwrap_model(model)):
+            value = getattr(owner, name, None)
+            if value:
+                return value
+        return None
 
     def _validate_scorer(self):
         if not callable(self.scorer):
@@ -399,11 +402,8 @@ class Ensemble:
         return hasattr(model, "predict_proba") or hasattr(self._unwrap_model(model), "predict_proba")
 
     def _model_classes(self, model, fallback):
-        if hasattr(model, "_cuda_inverse_target_map") and model._cuda_inverse_target_map:
-            inverse = model._cuda_inverse_target_map
-            return np.asarray([inverse[index] for index in sorted(inverse)])
-        if hasattr(model, "model") and hasattr(model.model, "_cuda_inverse_target_map") and model.model._cuda_inverse_target_map:
-            inverse = model.model._cuda_inverse_target_map
+        inverse = self._model_attribute(model, "_cuda_inverse_target_map")
+        if inverse:
             return np.asarray([inverse[index] for index in sorted(inverse)])
         fitted = self._unwrap_model(model)
         if hasattr(fitted, "classes_"):

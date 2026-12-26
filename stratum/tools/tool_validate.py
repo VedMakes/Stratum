@@ -93,13 +93,11 @@ def run_validate(
     except Exception as exc:
         finalize_evaluation_use(run["sid"], use.use_id, "failed")
         return {"error": f"Validation failed: {type(exc).__name__}: {exc}"}
+    result_warnings = evaluation_warnings(run["task"], y, metrics, scores)
     if prior_uses:
-        result_warnings = evaluation_warnings(run["task"], y, metrics, scores)
         result_warnings.append(
             "This source dataset or exact evaluation rows were used before; treat results as validation/selection evidence, not an untouched final result."
         )
-    else:
-        result_warnings = evaluation_warnings(run["task"], y, metrics, scores)
 
     result = {
         "sid": run["sid"],

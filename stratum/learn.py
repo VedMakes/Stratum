@@ -12,6 +12,7 @@ from .columns import labeled_rows, parse_times
 from .ml.policy import infer_task
 from .common import tool
 
+MIN_RARE_ROWS = 10  # Fewer than this and one lucky row decides the score.
 MAX_ROWS = 2000  # Enough to show the effect in seconds on a small laptop.
 REPEATS = 5
 TOPICS = {
@@ -234,7 +235,11 @@ def run_learn(what: str | None = None, target: str | None = None) -> dict:
         if ids:
             lessons.append(id_lesson(df, target, ids, columns))
         if flagged["imbalance"]:
-            lessons.append(rare_lesson(df, target, columns))
+            counts = df[target].value_counts()
+            if len(counts) > 1 and counts.min() >= MIN_RARE_ROWS:
+                lessons.append(rare_lesson(df, target, columns))
+            else:
+                notes = [*notes, f"Too few rows of the rarest `{target}` value to measure how often a model finds it."]
     elif found["risks"]:
         notes = [*notes, "Nothing to compare with: every column was flagged. Add columns that are known beforehand."]
     return {"file": what, "target": target, "notes": notes, "lessons": lessons, "next_command": found["next_command"]}

@@ -41,8 +41,6 @@ visualization = [
     "matplotlib>=3.10.9",
     "seaborn>=0.13.2",
     "shap>=0.52.0",
-    "statsmodels>=0.14.6",
-    "yellowbrick>=1.5",
 ]
 llm-openai = [
     "openai>=1.0.0",
@@ -66,8 +64,6 @@ dev = [
     "matplotlib>=3.10.9",
     "seaborn>=0.13.2",
     "shap>=0.52.0",
-    "statsmodels>=0.14.6",
-    "yellowbrick>=1.5",
     "openai>=1.0.0",
     "anthropic>=0.25.0",
 ]

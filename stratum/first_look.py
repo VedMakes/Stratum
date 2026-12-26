@@ -209,8 +209,8 @@ def render_train(result: dict, args) -> str:
             f"  {_command('export', result['model_id'], '--output', 'retrain.py')}",
         ]
     else:
-        other = "logistic_regression" if result["task"] == "classification" else "linear_regression"
-        other = "random_forest" if result["model_name"] != "random_forest" else other
+        simple = "logistic_regression" if result["task"] == "classification" else "polynomial_regression"
+        other = "random_forest" if result["model_name"] != "random_forest" else simple
         lines += [f"  {_command(*_without_model(args.argv), '--model', other)}", f"  {report}"]
     return "\n".join(lines)
 

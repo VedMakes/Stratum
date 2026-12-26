@@ -16,6 +16,15 @@ def is_number(values: pd.Series) -> bool:
     return pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values)
 
 
+def as_text(values: pd.Series) -> pd.Series:
+    """Values as text that matches across files: one empty cell makes pandas read 1 as 1.0, and both give "1"."""
+    if pd.api.types.is_float_dtype(values):
+        text = values.map(lambda value: str(int(value)) if float(value).is_integer() else str(value))
+    else:
+        text = values.astype(str)
+    return text.where(values.notna(), "<null>")
+
+
 def parse_times(values: pd.Series) -> pd.Series:
     """Read dates in whichever order (ISO, month first, day first) fits the whole column; failures become NaT.
 

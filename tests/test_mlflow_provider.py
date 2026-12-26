@@ -12,7 +12,7 @@ from stratum.integrations.mlflow_tracking import MLflowTrackingProvider
 
 
 def test_mlflow_logs_run_and_model_artifact_idempotently(tmp_path, monkeypatch):
-    mlflow = pytest.importorskip("mlflow")
+    pytest.importorskip("mlflow")
     from mlflow.tracking import MlflowClient
     from sklearn.dummy import DummyClassifier
 

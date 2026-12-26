@@ -12,17 +12,12 @@ from sklearn.base import BaseEstimator, TransformerMixin, clone, is_classifier
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.metrics import (
     accuracy_score,
-    average_precision_score,
     balanced_accuracy_score,
-    brier_score_loss,
     f1_score,
     get_scorer,
     mean_absolute_error,
     mean_squared_error,
-    precision_score,
-    precision_recall_fscore_support,
     r2_score,
-    recall_score,
     roc_auc_score,
 )
 from sklearn.model_selection import KFold, StratifiedKFold, cross_val_score, train_test_split
@@ -30,6 +25,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 from ..scoring import normalize_direction
+from .metrics import classification_metrics, regression_metrics
 
 
 @dataclass
@@ -333,7 +329,6 @@ class BaseModel(ABC):
         self._standardize = needs_scaling
         self._use_smote = use_smote
         self._smote_enabled = False
-        self._requested_CUDA = supports_cuda
         self._enable_CUDA = bool(supports_cuda)
 
         self.train_X = None
@@ -344,11 +339,9 @@ class BaseModel(ABC):
         self._model = None
         self._params = {}
         self._score_spec = None
-        self._optuna_study_params = None
         self._study = None
         self._best_model = None
         self._best_params = None
-        self._scaler = StandardScaler() if needs_scaling else None
         self._cuda_feature_maps = {}
         self._cuda_target_map = None
         self._cuda_inverse_target_map = None
@@ -362,23 +355,8 @@ class BaseModel(ABC):
     def mode(self):
         return self._mode
 
-    @property
-    def enable_CUDA(self):
-        return self._enable_CUDA
-
     def set_loss_function(self, function_name_or_callable, direction=None, response=None):
         self._score_spec = self._make_score_spec(function_name_or_callable, direction=direction, response=response)
-        return self
-
-    def set_scorer(self, scorer, direction="maximize", response=None):
-        return self.set_loss_function(scorer, direction=direction, response=response)
-
-    def set_study_params(self, study_params):
-        if not isinstance(study_params, dict):
-            raise ValueError("study_params must be a dictionary.")
-        if "direction" not in study_params:
-            raise ValueError("study_params must include at least a 'direction' key.")
-        self._optuna_study_params = study_params
         return self
 
     def optimize(self, X, y, n_trials=30, timeout=500, fit_best=True):
@@ -440,18 +418,11 @@ class BaseModel(ABC):
                 print(f"    Params: {params}")
             return score
 
-        study_kwargs = (
-            dict(self._optuna_study_params)
-            if self._optuna_study_params
-            else {
-                "direction": self._score_spec.direction,
-                "sampler": TPESampler(seed=42),
-                "pruner": MedianPruner(),
-            }
-        )
         if not self.verbose:
             optuna_logging.set_verbosity(optuna_logging.WARNING)
-        study = create_study(**study_kwargs)
+        study = create_study(
+            direction=self._score_spec.direction, sampler=TPESampler(seed=42), pruner=MedianPruner()
+        )
         with warnings.catch_warnings():
             # Trials that stop early only score worse; the final fit still warns.
             warnings.simplefilter("ignore", ConvergenceWarning)
@@ -492,9 +463,6 @@ class BaseModel(ABC):
         self._best_model = self._build_model(fit_params, use_cuda=self._enable_CUDA)
         self._best_model.fit(self.train_X, self.train_y)
         return self
-
-    def fit_best_model(self):
-        return self.fit()
 
     def score(self, X, y):
         model = self.get_best_model()
@@ -590,19 +558,19 @@ class BaseModel(ABC):
         plot_contour(study).show()
         plot_slice(study).show()
 
-    def eval_model(self, X_test, y_test):
-        self.get_best_model()
-        if self._enable_CUDA:
-            raise RuntimeError("eval_model uses CPU visualization tooling; use evaluate() in CUDA mode.")
-        if self._mode == "Classifier":
-            return self._eval_classifier(X_test, y_test)
-        return self._eval_regressor(X_test, y_test)
-
     def evaluate(self, X_test, y_test):
         self.get_best_model()
-        if self._mode == "Classifier":
-            return self._classification_metrics(X_test, y_test)
-        return self._regression_metrics(X_test, y_test)
+        if self._enable_CUDA:
+            X_test, y_test = self._port_data_to_cuda(X_test, y_test)
+        y_true, y_pred = as_array(y_test), as_array(self._best_model.predict(X_test))
+        if self._mode == "Regressor":
+            return regression_metrics(y_true, y_pred)
+        classes = as_array(getattr(self._best_model, "classes_", np.unique(y_true)))
+        try:
+            y_score = as_array(self._best_model.predict_proba(X_test))
+        except (AttributeError, ValueError):
+            y_score = None
+        return classification_metrics(y_true, y_pred, y_score, classes)
 
     def explain_model(self, **options):
         """Plot what drives the fitted model and return the numbers behind the plot."""
@@ -815,7 +783,7 @@ class BaseModel(ABC):
 
         return clean
 
-    def _init_model(self, params, use_cuda=False):
+    def _init_model(self, params):
         try:
             model = clone(self._model)
         except Exception:
@@ -826,7 +794,7 @@ class BaseModel(ABC):
         return model
 
     def _build_model(self, params, use_cuda=False):
-        model = self._init_model(params, use_cuda=use_cuda)
+        model = self._init_model(params)
         if use_cuda:
             return CudaPipeline(model, self._cuda_scaler() if self._standardize else None)
 
@@ -924,80 +892,6 @@ class BaseModel(ABC):
             return None
         _, counts = np.unique(y, return_counts=True)
         return y if len(counts) > 1 and np.min(counts) >= 2 else None
-
-    def _classification_metrics(self, X_test, y_test):
-        if self._enable_CUDA:
-            X_test, y_test = self._port_data_to_cuda(X_test, y_test)
-        y_test_metric = as_array(y_test)
-        y_pred_metric = as_array(self._best_model.predict(X_test))
-        classes = getattr(self._best_model, "classes_", np.unique(y_test_metric))
-        classes = as_array(classes)
-        per_class = precision_recall_fscore_support(
-            y_test_metric, y_pred_metric, labels=classes, average=None, zero_division=0
-        )
-        metrics = {
-            "accuracy": float(accuracy_score(y_test_metric, y_pred_metric)),
-            "balanced_accuracy": float(balanced_accuracy_score(y_test_metric, y_pred_metric)),
-            "f1_weighted": float(f1_score(y_test_metric, y_pred_metric, average="weighted", zero_division=0)),
-            "precision_weighted": float(
-                precision_score(y_test_metric, y_pred_metric, average="weighted", zero_division=0)
-            ),
-            "recall_weighted": float(recall_score(y_test_metric, y_pred_metric, average="weighted", zero_division=0)),
-            "per_class": {
-                str(label): {
-                    "precision": float(per_class[0][index]),
-                    "recall": float(per_class[1][index]),
-                    "f1": float(per_class[2][index]),
-                    "support": int(per_class[3][index]),
-                }
-                for index, label in enumerate(classes)
-            },
-        }
-
-        try:
-            if hasattr(self._best_model, "predict_proba"):
-                try:
-                    y_score = self._best_model.predict_proba(X_test)
-                except AttributeError:
-                    y_score = None
-                if y_score is None:
-                    return metrics
-                y_score = as_array(y_score)
-                if getattr(y_score, "ndim", 1) == 2 and y_score.shape[1] == 2:
-                    metrics["positive_class"] = str(classes[1])
-                    binary_true = (y_test_metric == classes[1]).astype(int)
-                    metrics["pr_auc"] = float(average_precision_score(binary_true, y_score[:, 1]))
-                    metrics["brier_score"] = float(brier_score_loss(binary_true, y_score[:, 1]))
-                    try:
-                        metrics["roc_auc"] = float(roc_auc_score(binary_true, y_score[:, 1]))
-                    except ValueError:
-                        pass
-                elif getattr(y_score, "ndim", 1) == 2 and len(classes) > 2:
-                    one_hot = np.column_stack([y_test_metric == label for label in classes]).astype(float)
-                    metrics["brier_score"] = float(np.mean(np.sum((y_score - one_hot) ** 2, axis=1)))
-                    try:
-                        metrics["roc_auc_ovr_weighted"] = float(
-                            roc_auc_score(y_test_metric, y_score, labels=classes, multi_class="ovr", average="weighted")
-                        )
-                    except ValueError:
-                        pass
-        except ValueError:
-            pass
-
-        return metrics
-
-    def _regression_metrics(self, X_test, y_test):
-        if self._enable_CUDA:
-            X_test, y_test = self._port_data_to_cuda(X_test, y_test)
-        y_test_metric = as_array(y_test)
-        y_pred_metric = as_array(self._best_model.predict(X_test))
-        mse = float(mean_squared_error(y_test_metric, y_pred_metric))
-        return {
-            "mae": float(mean_absolute_error(y_test_metric, y_pred_metric)),
-            "mse": mse,
-            "rmse": float(np.sqrt(mse)),
-            "r2": float(r2_score(y_test_metric, y_pred_metric)),
-        }
 
     def _port_data_to_cuda(self, X, y, fit=False):
         return self._port_X_to_cuda(X, fit=fit), self._port_y_to_cuda(y, fit=fit)
@@ -1117,57 +1011,6 @@ class BaseModel(ABC):
         score = float(np.mean(scores))
         return score
 
-    def _eval_classifier(self, X_test, y_test):
-        from yellowbrick.classifier import (
-            ClassPredictionError,
-            ClassificationReport,
-            ConfusionMatrix,
-            ROCAUC,
-        )
-
-        model = copy.deepcopy(self._best_model)
-        class_names = (
-            self.train_y.unique().tolist()
-            if hasattr(self.train_y, "unique")
-            else np.unique(self.train_y).tolist()
-        )
-        visualizers = [
-            ClassificationReport(model, classes=class_names, support=True),
-            ConfusionMatrix(model, classes=class_names),
-            ClassPredictionError(model, classes=class_names),
-        ]
-
-        if hasattr(model, "predict_proba") or hasattr(model, "decision_function"):
-            visualizers.append(ROCAUC(model, classes=class_names))
-
-        for viz in visualizers:
-            viz.fit(self.train_X, self.train_y)
-            viz.score(X_test, y_test)
-            viz.show()
-
-    def _eval_regressor(self, X_test, y_test):
-        import matplotlib.pyplot as plt
-        import statsmodels.api as sm
-        from yellowbrick.regressor import PredictionError, ResidualsPlot
-
-        model = copy.deepcopy(self._best_model)
-
-        pred_err = PredictionError(model)
-        pred_err.fit(self.train_X, self.train_y)
-        pred_err.score(X_test, y_test)
-        pred_err.show()
-
-        resid_plot = ResidualsPlot(model)
-        resid_plot.fit(self.train_X, self.train_y)
-        resid_plot.score(X_test, y_test)
-        resid_plot.show()
-
-        residuals = y_test - model.predict(X_test)
-        sm.qqplot(residuals, line="45", fit=True)
-        plt.title("Q-Q Plot of Residuals")
-        plt.grid(True, linestyle="--", alpha=0.6)
-        plt.show()
-
     @staticmethod
     def _ensure_cuda_dependencies():
         missing = []
@@ -1182,12 +1025,3 @@ class BaseModel(ABC):
                 f"{', '.join(missing)}. Install RAPIDS/cuML or run with supports_cuda=False."
             )
         return True
-
-    @staticmethod
-    def _cuda_available():
-        try:
-            BaseModel._ensure_cuda_dependencies()
-
-            return True
-        except RuntimeError:
-            return False

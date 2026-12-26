@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .columns import as_text
 from .data.splitter import file_sha256, frame_fingerprint
 
 
@@ -121,7 +122,7 @@ def build_drift_reference(df: pd.DataFrame, feature_names: list[str]) -> dict:
                 "count": int(len(series)),
             }
         else:
-            values = series.dropna().astype(str)
+            values = as_text(series.dropna())
             counts = values.value_counts()
             top = counts.head(49)
             reference[str(name)] = {

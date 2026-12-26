@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-
-from ..audit import sounds_post_outcome
+from ..audit import conflicting_labels, sounds_post_outcome
+from ..columns import as_text
 from ..common import json_safe, load_csv, tool
 from ..data.profiler import category_strength, detect_datetime_columns, profile_target_relationship
 from ..session import create_decision, ensure_session
@@ -26,7 +26,7 @@ def run_leakage_deep(
     for col in df.columns:
         if col == target:
             continue
-        same = df[col].astype(str).fillna("<null>").equals(y.astype(str).fillna("<null>"))
+        same = as_text(df[col]).equals(as_text(y))
         if same:
             flags.append({
                 "flag_type": "duplicate_target",
@@ -66,76 +66,42 @@ def run_leakage_deep(
                     "reasoning": "High-cardinality categorical column is almost perfectly associated with the target.",
                 })
 
-    for col in df.columns:
-        if col == target:
-            continue
-        if sounds_post_outcome(col):
-            flag = {
-                "flag_type": "post_outcome_name_signal", "severity": "medium",
-                "column": str(col),
-                "reasoning": "Column name suggests data that may be recorded after the outcome.",
-            }
-            if col not in confirmed_features:
-                decision_id = create_decision(
-                    sid,
-                    "temporal_availability",
-                    f"Was column '{col}' available before prediction time?",
-                    "If this column is recorded after the outcome, it can leak the target.",
-                    column=str(col),
-                    options=["available_before_prediction", "post_outcome", "unknown"],
-                    safe_answers=["available_before_prediction"],
-                    recommended="unknown",
-                    blocking=True,
-                    source="stratum_leakage_deep",
-                )
-                flag["decision_id"] = decision_id
-                flag["reasoning"] += " Availability still needs user confirmation."
-            else:
-                flag["availability_confirmed_by_spec"] = True
-            flags.append(flag)
+    def ask_if_available(flag: dict, question: str, why: str) -> None:
+        """Flag a column that may be recorded after the outcome, and ask unless the user already confirmed it."""
+        if flag["column"] in confirmed_features:
+            flag["availability_confirmed_by_spec"] = True
+        else:
+            flag["decision_id"] = create_decision(
+                sid, "temporal_availability", question, why,
+                column=flag["column"],
+                options=["available_before_prediction", "post_outcome", "unknown"],
+                safe_answers=["available_before_prediction"],
+                recommended="unknown",
+                blocking=True,
+                source="stratum_leakage_deep",
+            )
+            flag["reasoning"] += " Availability still needs user confirmation."
+        flags.append(flag)
 
-    feature_cols = [col for col in df.columns if col != target]
-    if feature_cols:
-        grouped = df.groupby(feature_cols, dropna=False, sort=False)[target]
-        conflicting_groups = grouped.nunique(dropna=True)
-        conflicting_groups = conflicting_groups[conflicting_groups > 1]
-        if not conflicting_groups.empty:
-            flags.append({
-                "flag_type": "conflicting_labels_for_duplicate_features",
-                "severity": "medium",
-                "count": int(len(conflicting_groups)),
-                "affected_rows": int(grouped.size().reindex(conflicting_groups.index).sum()),
-                "reasoning": (
-                    "Identical observed feature values map to multiple labels. This can be "
-                    "normal outcome uncertainty; review row identity and label provenance "
-                    "before treating it as a data error."
-                ),
-            })
+    for col in df.columns:
+        if col != target and sounds_post_outcome(col):
+            ask_if_available({
+                "flag_type": "post_outcome_name_signal", "severity": "medium", "column": str(col),
+                "reasoning": "Column name suggests data that may be recorded after the outcome.",
+            }, f"Was column '{col}' available before prediction time?",
+                "If this column is recorded after the outcome, it can leak the target.")
+
+    conflicts = conflicting_labels(df, target)
+    if conflicts:
+        flags.append({"flag_type": "conflicting_labels_for_duplicate_features", **conflicts})
 
     for col in datetime_cols:
-        if col != target and (time_col is None or col != time_col):
-            flag = {
-                "flag_type": "temporal_feature_requires_lineage_check", "severity": "medium",
-                "column": col,
+        if col not in {target, time_col}:
+            ask_if_available({
+                "flag_type": "temporal_feature_requires_lineage_check", "severity": "medium", "column": col,
                 "reasoning": "Datetime-like feature should be confirmed as available before prediction time.",
-            }
-            if col not in confirmed_features:
-                decision_id = create_decision(
-                    sid,
-                    "temporal_availability",
-                    f"Was datetime column '{col}' known before prediction time?",
-                    "Datetime-like features are safe only if they are available at scoring time.",
-                    column=col,
-                    options=["available_before_prediction", "post_outcome", "unknown"],
-                    safe_answers=["available_before_prediction"],
-                    recommended="unknown",
-                    blocking=True,
-                    source="stratum_leakage_deep",
-                )
-                flag["decision_id"] = decision_id
-            else:
-                flag["availability_confirmed_by_spec"] = True
-            flags.append(flag)
+            }, f"Was datetime column '{col}' known before prediction time?",
+                "Datetime-like features are safe only if they are available at scoring time.")
 
     flags.sort(key=lambda item: {"critical": 3, "high": 2, "medium": 1}.get(item["severity"], 0), reverse=True)
     return json_safe({

@@ -70,7 +70,6 @@ def test_provider_sdk_wire_body_excludes_sensitive_dataset_values(
     tmp_path, monkeypatch, provider, operation
 ):
     pytest.importorskip(provider)
-    async_call = operation == "explain"
     response_text = "[]" if operation == "engineer" else "ok"
     server, thread, captured = _provider_server(provider, response_text)
     base_url = f"http://127.0.0.1:{server.server_port}"

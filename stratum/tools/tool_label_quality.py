@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from ..audit import infer_task
+from ..audit import conflicting_labels, infer_task
 from ..columns import parse_times
 from ..common import json_safe, load_csv, tool
 
@@ -29,26 +29,12 @@ def run_label_quality(
             "reasoning": "Rows with missing labels cannot be used directly for supervised training.",
         })
 
-    feature_cols = [col for col in df.columns if col != target]
-    if feature_cols:
-        grouped = df.groupby(feature_cols, dropna=False, sort=False)[target]
-        conflicting_groups = grouped.nunique(dropna=True)
-        conflicting_groups = conflicting_groups[conflicting_groups > 1]
-        if not conflicting_groups.empty:
-            issues.append({
-                "issue_type": "conflicting_labels_for_duplicate_features",
-                "severity": "medium",
-                "count": int(len(conflicting_groups)),
-                "affected_rows": int(grouped.size().reindex(conflicting_groups.index).sum()),
-                "reasoning": (
-                    "Identical observed feature values map to multiple labels. This can be "
-                    "normal outcome uncertainty; review row identity and label provenance "
-                    "before treating it as a data error."
-                ),
-            })
+    conflicts = conflicting_labels(df, target)
+    if conflicts:
+        issues.append({"issue_type": "conflicting_labels_for_duplicate_features", **conflicts})
 
     if task in {"binary", "multiclass"}:
-        counts = y.value_counts(dropna=False)
+        counts = y.value_counts()
         rare = {str(k): int(v) for k, v in counts.items() if v < min_class_count}
         if rare:
             issues.append({
@@ -71,10 +57,9 @@ def run_label_quality(
             valid = df.loc[parsed.notna()].assign(__time=parsed[parsed.notna()])
             if len(valid) >= 10:
                 ordered = valid.sort_values("__time")
-                chunks = np.array_split(ordered, min(4, len(ordered)))
                 rates = []
-                for chunk in chunks:
-                    dist = chunk[target].value_counts(normalize=True)
+                for rows in np.array_split(np.arange(len(ordered)), 4):
+                    dist = ordered[target].iloc[rows].value_counts(normalize=True)
                     rates.append({str(k): float(v) for k, v in dist.items()})
                 classes = {key for row in rates for key in row}
                 max_shift = max(

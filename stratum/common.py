@@ -5,6 +5,7 @@ import difflib
 import functools
 import inspect
 import io
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -109,18 +110,16 @@ def json_safe(value: Any) -> Any:
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, np.ndarray):
-        return value.tolist()
+        return json_safe(value.tolist())
     if isinstance(value, np.generic):
-        return value.item()
+        return json_safe(value.item())
+    if isinstance(value, float) and not math.isfinite(value):
+        return None  # JSON has no NaN or Infinity.
     if isinstance(value, pd.Timestamp):
         return value.isoformat()
     if pd.isna(value) if not isinstance(value, (str, bytes)) else False:
         return None
     return value
-
-
-def ensure_parent(path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
 
 
 def stratum_home() -> Path:

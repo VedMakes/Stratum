@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-
+from ..columns import is_number, name_words
 from ..common import json_safe, load_csv, tool
 from ..data.splitter import file_sha256, rowset_fingerprint
 from ..session import require_session, save_artifact
@@ -28,6 +28,11 @@ def run_join_check(
     right = load_csv(str(right_path))
     if key not in left.columns or key not in right.columns:
         return {"error": f"Key '{key}' must exist in both CSVs."}
+    if len(left) and len(right) and is_number(left[key]) != is_number(right[key]):
+        return {"error": (
+            f"Key '{key}' holds numbers in one file and text in the other, so no rows can match. "
+            "Look for stray text in the number column, or write the key the same way in both files."
+        )}
 
     output_path = None
     if output_file:
@@ -78,7 +83,7 @@ def run_join_check(
 
     unmatched_left = int((~left[key].isin(right[key])).sum())
     unmatched_right = int((~right[key].isin(left[key])).sum())
-    if unmatched_left and how in {"left", "outer"}:
+    if unmatched_left:
         issues.append({
             "issue_type": "unmatched_left_rows",
             "severity": "medium",
@@ -91,11 +96,12 @@ def run_join_check(
             "count": unmatched_right,
         })
 
-    target_leak_columns = []
     if target:
-        for col in right.columns:
-            if col == target or target.lower() in str(col).lower():
-                target_leak_columns.append(str(col))
+        words = set(name_words(target))
+        target_leak_columns = [
+            str(col) for col in right.columns
+            if col == target or (words and words <= set(name_words(col)))
+        ]
         if target_leak_columns:
             issues.append({
                 "issue_type": "right_table_target_leakage_risk",

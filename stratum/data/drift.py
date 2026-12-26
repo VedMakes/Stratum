@@ -5,9 +5,10 @@ import pandas as pd
 from pathlib import Path
 from scipy.stats import chi2_contingency, ks_2samp
 
+from ..columns import as_text
 from ..common import Stop, json_safe, load_csv, tool
 from ..provenance import category_fingerprint
-from ..session import ensure_session, save_artifact
+from ..session import ensure_session, get_session, save_artifact
 
 
 def compute_psi(expected: np.ndarray, actual: np.ndarray, buckets: int = 10) -> float:
@@ -152,7 +153,7 @@ def _profile_column_drift(name: str, profile: dict, series: pd.Series) -> tuple[
         psi, p_value, effect = _metric_from_counts(expected_counts, current_counts)
         test_name = "quantile_binned_chi2"
     else:
-        values = series.dropna().astype(str)
+        values = as_text(series.dropna())
         expected_map = profile.get("category_counts", {})
         other_key = profile.get("other_key", "__stratum_other__")
         current_map: dict[str, int] = {}
@@ -186,6 +187,13 @@ def _profile_column_drift(name: str, profile: dict, series: pd.Series) -> tuple[
     }, warnings)
 
 
+def _missing_column(name: str) -> dict:
+    return {
+        "name": name, "dtype": None, "test": "schema", "statistic": None,
+        "p_value": 0.0, "cramers_v": None, "psi": 1.0, "missing_feature": True,
+    }
+
+
 @tool
 def run_drift_profile(
     reference_profile: dict,
@@ -213,10 +221,7 @@ def run_drift_profile(
     profiles = reference_profile.get("features", {})
     for name, profile in profiles.items():
         if name not in cur:
-            columns.append({
-                "name": name, "dtype": None, "test": "schema", "statistic": None,
-                "p_value": 0.0, "cramers_v": None, "psi": 1.0, "missing_feature": True,
-            })
+            columns.append(_missing_column(name))
             continue
         result, feature_warnings = _profile_column_drift(name, profile, cur[name])
         columns.append(result)
@@ -263,8 +268,9 @@ def run_drift(
     ref = load_csv(reference)
     cur = load_csv(current)
     sid = ensure_session(sid, reference, target or "")
-    columns = [col for col in ref.columns if col in cur.columns and col != target]
-    if not columns:
+    target = target or get_session(sid)["target_col"]
+    columns = [col for col in ref.columns if col != target]
+    if not any(col in cur.columns for col in columns):
         return {"error": "Reference and current CSVs have no comparable feature columns"}
     warnings = []
     size_ratio = min(len(ref), len(cur)) / max(len(ref), len(cur))
@@ -275,6 +281,9 @@ def run_drift(
         )
     results = []
     for col in columns:
+        if col not in cur.columns:
+            results.append(_missing_column(str(col)))
+            continue
         numeric = pd.api.types.is_numeric_dtype(ref[col]) and pd.api.types.is_numeric_dtype(cur[col])
         cramers_v = None
         if numeric:
@@ -286,7 +295,7 @@ def run_drift(
                 statistic, p_value, psi = float(test.statistic), float(test.pvalue), compute_psi(a, b)
             test_name = "ks"
         else:
-            a, b = ref[col].fillna("<null>").astype(str), cur[col].fillna("<null>").astype(str)
+            a, b = as_text(ref[col]), as_text(cur[col])
             categories = sorted(set(a) | set(b))
             psi = _categorical_psi(a, b)
             if len(categories) < 2:

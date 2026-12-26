@@ -151,7 +151,7 @@ def test_predict_refuses_artifact_checksum_mismatch_before_deserialization(tmp_p
     data = tmp_path / "new.csv"
     pd.DataFrame({"score": [.2]}).to_csv(data, index=False)
     monkeypatch.setattr(
-        "stratum.tools.tool_predict.joblib.load",
+        "stratum.tools.eval_common.joblib.load",
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not deserialize")),
     )
 

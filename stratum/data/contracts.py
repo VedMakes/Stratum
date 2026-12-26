@@ -4,7 +4,7 @@ import math
 
 import pandas as pd
 
-from ..columns import is_datetime_column, is_number, parse_times
+from ..columns import as_text, is_datetime_column, is_number, parse_times
 from ..privacy import PII_RE
 
 
@@ -42,7 +42,7 @@ def build_data_contract(
                 "p99": float(clean.quantile(.99)) if len(clean) else None,
             }
         elif item["n_unique"] <= MAX_CATEGORIES:
-            item["categories"] = sorted(series.dropna().astype(str).unique().tolist())
+            item["categories"] = sorted(as_text(series.dropna()).unique().tolist())
         columns[str(col)] = item
     return {
         "rows": int(len(df)),
@@ -147,7 +147,7 @@ def compare_to_contract(
 
         categories = spec.get("categories")
         if categories is not None:
-            seen = set(series.dropna().astype(str).unique())
+            seen = set(as_text(series.dropna()).unique())
             unseen = sorted(seen - set(categories))
             if unseen:
                 issues.append(_issue(

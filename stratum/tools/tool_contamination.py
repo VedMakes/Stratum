@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import pandas as pd
 
-from ..columns import parse_times
+from ..columns import as_text, parse_times
 from ..common import json_safe, load_csv, tool
 
 
 def _hash_rows(df: pd.DataFrame, columns: list[str]) -> set[int]:
     if not columns:
         return set()
-    return set(pd.util.hash_pandas_object(df[columns].astype(str), index=False).astype("uint64").tolist())
+    return set(pd.util.hash_pandas_object(df[columns].apply(as_text), index=False).astype("uint64").tolist())
 
 
 @tool
@@ -44,7 +44,7 @@ def run_contamination(
         })
 
     if id_col and id_col in train.columns and id_col in test.columns:
-        overlap = sorted(set(train[id_col].dropna().astype(str)) & set(test[id_col].dropna().astype(str)))
+        overlap = sorted(set(as_text(train[id_col].dropna())) & set(as_text(test[id_col].dropna())))
         if overlap:
             flags.append({
                 "flag_type": "id_overlap",
@@ -69,8 +69,8 @@ def run_contamination(
             })
 
     if target and target in train.columns and target in test.columns:
-        train_dist = train[target].astype(str).value_counts(normalize=True, dropna=False)
-        test_dist = test[target].astype(str).value_counts(normalize=True, dropna=False)
+        train_dist = as_text(train[target]).value_counts(normalize=True)
+        test_dist = as_text(test[target]).value_counts(normalize=True)
         classes = sorted(set(train_dist.index) | set(test_dist.index))
         max_delta = max(
             abs(float(train_dist.get(cls, 0)) - float(test_dist.get(cls, 0)))
