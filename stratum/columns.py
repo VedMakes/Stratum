@@ -7,6 +7,7 @@ import warnings
 import pandas as pd
 
 from .common import Stop, load_csv
+from .session import set_day_first
 
 ID_WORDS = {"id", "key", "index", "idx", "no"}
 
@@ -28,8 +29,8 @@ def as_text(values: pd.Series) -> pd.Series:
 def parse_times(values: pd.Series) -> pd.Series:
     """Read dates in whichever order (ISO, month first, day first) fits the whole column; failures become NaT.
 
-    shortcut: if no day is above 12 the order cannot be known and month first is assumed (`inspect` says so),
-    until users can state the format.
+    shortcut: if no day is above 12 the order cannot be known and month first is assumed (`inspect` says so)
+    unless the user says otherwise: see `state_day_first`.
     """
     text = not (pd.api.types.is_numeric_dtype(values) or pd.api.types.is_datetime64_any_dtype(values))
     best = None
@@ -42,6 +43,28 @@ def parse_times(values: pd.Series) -> pd.Series:
         if best.notna().sum() == values.notna().sum():
             break
     return best.dt.tz_convert(None)
+
+
+def day_first_to_iso(values: pd.Series) -> pd.Series | None:
+    """Dates written day first as YYYY-MM-DD text; None if any value is not a date."""
+    if pd.api.types.is_numeric_dtype(values):
+        return None
+    times = pd.to_datetime(values, errors="coerce", utc=True, format="ISO8601")  # Never swap 2024-03-04.
+    times = times.fillna(pd.to_datetime(values, errors="coerce", utc=True, format="mixed", dayfirst=True))
+    if times.isna().sum() > values.isna().sum():
+        return None
+    return times.dt.tz_convert(None).astype("str").where(values.notna())
+
+
+def state_day_first(file: str, columns: list[str]) -> None:
+    """Remember that these date columns of the file are day first; an empty list forgets it."""
+    df = load_csv(file, day_first=[])
+    for name in columns:
+        if name not in df.columns:
+            raise Stop(f"Column '{name}' not found. Available columns: {list(df.columns)}")
+        if day_first_to_iso(df[name]) is None:
+            raise Stop(f"Column '{name}' cannot be read as day-first dates.")
+    set_day_first(file, columns)
 
 
 def unclear_date_order(values: pd.Series) -> bool:
@@ -124,25 +147,26 @@ def target_problem(name: str, values: pd.Series) -> str | None:
     return None
 
 
-def labeled_rows(file: str, target: str) -> tuple[pd.DataFrame, list[str]]:
+def labeled_rows(file: str, target: str, **options) -> tuple[pd.DataFrame, list[str]]:
     """Load a CSV for learning or scoring against `target`: the rows that have one, and notes for the user."""
-    df = load_csv(file, target)
+    df = load_csv(file, target, **options)
+    notes = df.attrs["notes"]
     problem = target_problem(target, df[target])
     if problem:
         raise Stop(problem)
     missing = int(df[target].isna().sum())
     if not missing:
-        return df, []
+        return df, notes
     df = df[df[target].notna()].reset_index(drop=True)
     values = df[target]
     if pd.api.types.is_float_dtype(values) and (values % 1 == 0).all():
         df[target] = values.astype("int64")  # Empty cells had turned whole numbers into decimals.
-    return df, [f"Left out {missing:,} row(s) with an empty '{target}'."]
+    return df, [*notes, f"Left out {missing:,} row(s) with an empty '{target}'."]
 
 
-def load_labeled(file: str, target: str) -> tuple[pd.DataFrame | None, list[str], dict | None]:
+def load_labeled(file: str, target: str, **options) -> tuple[pd.DataFrame | None, list[str], dict | None]:
     """`labeled_rows` in the (rows, notes, error) form that exported training scripts call."""
     try:
-        return *labeled_rows(file, target), None
+        return *labeled_rows(file, target, **options), None
     except Stop as stop:
         return None, [], stop.reply

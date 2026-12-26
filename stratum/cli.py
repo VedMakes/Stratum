@@ -28,6 +28,8 @@ def _parser() -> argparse.ArgumentParser:
     inspect.add_argument("file")
     inspect.add_argument("--target", help="Column to predict.")
 
+    _add_day_first(inspect)
+
     learn = commands.add_parser("learn", help="See what each common trap does to a score, in seconds.")
     learn.add_argument("what", nargs="?", metavar="TOPIC_OR_FILE", help="Leave empty to list the topics.")
     learn.add_argument("--target", help="Column to predict, when you give your own file.")
@@ -39,6 +41,8 @@ def _parser() -> argparse.ArgumentParser:
     profile.add_argument("--new-session", action="store_true", help="Do not reuse this file's latest session.")
     profile.add_argument("--include-values", action="store_true", help="Show values for withheld columns.")
     profile.add_argument("--goal", help="Optional concise analytical question to save in the local session.")
+
+    _add_day_first(profile)
 
     audit = commands.add_parser("audit", help="Inspect a dataset for modelling risks.")
     audit.add_argument("file")
@@ -78,6 +82,8 @@ def _parser() -> argparse.ArgumentParser:
     design.add_argument("--time-col", help="Test on the latest rows by this column.")
     design.add_argument("--group-col", help="Keep rows sharing this value on one side of the split.")
     train.add_argument("--metric", help="Score to optimise, for example balanced_accuracy or r2.")
+    train.add_argument("--positive-label", help="The class to catch, for metrics such as precision and recall.")
+    _add_day_first(train)
     train.add_argument("--metric-direction", help="Only for custom metrics: maximize or minimize.")
     train.add_argument(
         "--exclude-feature", action="append", dest="exclude_features",
@@ -166,6 +172,13 @@ def _column_names(file: str, names: list[str] | None) -> list[str] | None:
     ]
 
 
+def _add_day_first(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--day-first", action="append", metavar="COLUMN",
+        help="This date column is written day first (31/12/2024). Stratum remembers it for this file.",
+    )
+
+
 def _add_drift_thresholds(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--psi-mild-threshold", type=float, default=.1)
     parser.add_argument("--psi-significant-threshold", type=float, default=.2)
@@ -186,6 +199,14 @@ def _execute(args: argparse.Namespace) -> dict:
         return {
             "error": "Stratum's bundled agent workflow skill is missing from this installation."
         }
+    if getattr(args, "day_first", None):
+        from .columns import state_day_first
+        from .common import Stop
+
+        try:
+            state_day_first(args.file, _column_names(args.file, args.day_first))
+        except Stop as stop:
+            return stop.reply
     if args.command == "inspect":
         from .first_look import run_inspect
 
@@ -251,6 +272,7 @@ def _execute(args: argparse.Namespace) -> dict:
         return run_train(
             args.file, args.target, model=args.model, task=args.task, sid=sid,
             split_id=split_id, metric=args.metric, metric_direction=args.metric_direction,
+            positive_label=args.positive_label,
             exclude_features=args.exclude_features, audit_mode=args.audit_mode,
             n_trials=args.n_trials, timeout=args.timeout, search_space=search_space,
             search_space_mode=args.search_space_mode, params=params,

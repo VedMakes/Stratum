@@ -37,6 +37,7 @@ def run_drift_current(
             file,
             sid=run["sid"],
             model_id=model_id,
+            like=run.get("dataset_path"),
             psi_mild_threshold=psi_mild_threshold,
             psi_significant_threshold=psi_significant_threshold,
             psi_high_threshold=psi_high_threshold,

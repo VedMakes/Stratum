@@ -53,7 +53,7 @@ def load_labeled_frame(file: str, run: dict, target: str | None = None) -> tuple
     target = target or run.get("target_col")
     if not target:
         raise Stop("Target column is required because the run does not record one.")
-    df, _ = labeled_rows(file, target)
+    df, _ = labeled_rows(file, target, like=run.get("dataset_path"))
     features = list(run.get("feature_names") or [])
     missing = [name for name in features if name not in df.columns]
     if missing:
@@ -74,6 +74,11 @@ def match_positive_label(classes: list, requested):
     if not matches:
         raise ValueError(f"positive_label {requested!r} is not one of the model's classes: {classes}")
     return matches[0]
+
+
+def trained_positive_label(run: dict):
+    """The class the user named as positive when training, if any."""
+    return ((run.get("training_policy") or {}).get("selection") or {}).get("positive_label")
 
 
 def select_positive(probability: np.ndarray, threshold: float | None, top_k: int | None) -> np.ndarray:
@@ -131,10 +136,10 @@ def inference_timing(predictor, X: pd.DataFrame, repeats: int = 5, max_rows: int
     }
 
 
-def evaluate_predictions(task: str, y_true, y_pred, y_score=None, class_labels=None) -> dict:
+def evaluate_predictions(task: str, y_true, y_pred, y_score=None, class_labels=None, positive_label=None) -> dict:
     if task == "regression":
         return regression_metrics(y_true, y_pred)
-    return classification_metrics(y_true, y_pred, y_score, class_labels)
+    return classification_metrics(y_true, y_pred, y_score, class_labels, positive_label)
 
 
 def confusion_summary(y_true, y_pred) -> dict:

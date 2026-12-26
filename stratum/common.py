@@ -57,25 +57,57 @@ def _detect_csv_delimiter(sample: str) -> str:
         raise
 
 
-def _blank_cells_to_missing(df: pd.DataFrame) -> pd.DataFrame:
-    """Number columns whose empty cells hold spaces load as text; read them as numbers."""
+EMPTY_WORDS = {"", "n.a.", "n.a", "na", "n/a", "-", "--", "?", "none", "null", "nan", "missing", "unknown"}
+
+
+def _text_to_numbers(df: pd.DataFrame) -> list[str]:
+    """Turn number columns that loaded as text ($5, 1,200, 12%, N.A) into numbers; return notes for the user.
+
+    A column changes only if every value that is not an empty word is a number in the same unit.
+    """
+    notes = []
     for name in df.columns[[not pd.api.types.is_numeric_dtype(dtype) for dtype in df.dtypes]]:
         text = df[name].astype("string").str.strip()
-        blank = text.eq("").fillna(False)
-        if blank.any() and not blank.all():
-            numbers = pd.to_numeric(text.mask(blank), errors="coerce")
-            if numbers.notna().sum() == text.mask(blank).notna().sum() > 0:
-                df[name] = numbers.astype(float)
-    return df
+        empty = text.str.casefold().isin(EMPTY_WORDS)
+        values = text[text.notna() & ~empty]
+        if values.empty:
+            continue
+        units = values.str.extract(r"([$€£¥₹%])", expand=False)
+        unit = units.dropna().unique()
+        if len(unit) > 1 or ("%" in unit and units.isna().any()):
+            continue
+        plain = values.str.replace(r"^([-+]?)\s*[$€£¥₹]\s*", r"\1", regex=True).str.replace(r"\s*%$", "", regex=True)
+        grouped = plain.str.fullmatch(r"[-+]?\d{1,3}(,\d{3})+(\.\d+)?")
+        plain = plain.mask(grouped, plain.str.replace(",", ""))
+        numbers = pd.to_numeric(plain.astype(object), errors="coerce")
+        if numbers.isna().any():
+            continue
+        df[name] = numbers.reindex(df.index)
+        changes = [f"dropped the {unit[0]} sign"] if len(unit) else []
+        if grouped.any():
+            changes.append("read commas as thousands separators")
+        words = int((empty & text.ne("")).sum())
+        if words:
+            changes.append(f"treated {words:,} cell(s) such as 'N.A' or '-' as empty")
+        if changes:
+            notes.append(f"Read `{name}` as numbers: {', '.join(changes)}.")
+    return notes
 
 
 def _read_text_table(path: Path, **encoding) -> pd.DataFrame:
     with path.open("r", newline="", encoding=encoding["encoding"], errors=encoding["encoding_errors"]) as source:
         delimiter = _detect_csv_delimiter(source.read(65536))
-    return _blank_cells_to_missing(pd.read_csv(path, sep=delimiter, **encoding))
+    return pd.read_csv(path, sep=delimiter, **encoding)
 
 
-def load_csv(file: str, target: str | None = None) -> pd.DataFrame:
+def load_csv(
+    file: str, target: str | None = None, *, like: str | None = None, day_first: list[str] | None = None
+) -> pd.DataFrame:
+    """Read a CSV the one way every tool sees it. `df.attrs` holds `notes` for the user and `day_first`.
+
+    Date columns the user called day first, for this file or for the file it is `like`, become YYYY-MM-DD.
+    `day_first` replaces what the user said, for scripts that run away from the Stratum database.
+    """
     path = Path(file).expanduser()
     if not path.is_file():
         raise Stop(f"File not found: {path}")
@@ -99,6 +131,16 @@ def load_csv(file: str, target: str | None = None) -> pd.DataFrame:
         raise Stop(f"Column '{target}' not found. {hint}Available columns: {list(df.columns)}")
     if df.empty:
         raise Stop(f"CSV file is empty: {path}")
+    from .columns import day_first_to_iso  # These modules import this one.
+    from .session import get_day_first
+
+    df.attrs["notes"] = _text_to_numbers(df)
+    df.attrs["day_first"] = []
+    for name in get_day_first(file, like) if day_first is None else day_first:
+        dates = day_first_to_iso(df[name]) if name in df.columns else None
+        if dates is not None:
+            df[name] = dates
+            df.attrs["day_first"].append(name)
     return df
 
 

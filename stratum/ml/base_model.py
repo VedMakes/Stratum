@@ -9,7 +9,7 @@ import warnings
 
 import numpy as np
 from sklearn.base import BaseEstimator, TransformerMixin, clone, is_classifier
-from sklearn.exceptions import ConvergenceWarning
+from sklearn.exceptions import ConvergenceWarning, UndefinedMetricWarning
 from sklearn.metrics import (
     accuracy_score,
     balanced_accuracy_score,
@@ -558,7 +558,7 @@ class BaseModel(ABC):
         plot_contour(study).show()
         plot_slice(study).show()
 
-    def evaluate(self, X_test, y_test):
+    def evaluate(self, X_test, y_test, positive_label=None):
         self.get_best_model()
         if self._enable_CUDA:
             X_test, y_test = self._port_data_to_cuda(X_test, y_test)
@@ -570,7 +570,7 @@ class BaseModel(ABC):
             y_score = as_array(self._best_model.predict_proba(X_test))
         except (AttributeError, ValueError):
             y_score = None
-        return classification_metrics(y_true, y_pred, y_score, classes)
+        return classification_metrics(y_true, y_pred, y_score, classes, positive_label)
 
     def explain_model(self, **options):
         """Plot what drives the fitted model and return the numbers behind the plot."""
@@ -629,7 +629,9 @@ class BaseModel(ABC):
         return values
 
     def _make_score_spec(self, loss, direction=None, response=None):
-        if callable(loss):
+        """`loss` is a metric name, a scikit-learn scorer, or a function of y_true and y_pred."""
+        sklearn_scorer = loss if hasattr(loss, "_score_func") else None
+        if callable(loss) and sklearn_scorer is None:
             self._validate_metric_callable(loss)
             normalized_direction = normalize_direction(direction or "minimize")
             normalized_response = self._normalize_score_response(response)
@@ -638,12 +640,12 @@ class BaseModel(ABC):
                 raise ValueError("response='score' is only valid for classifier probability/decision metrics.")
             return ScoreSpec(name, loss, normalized_direction, normalized_response)
 
-        key = str(loss).strip().lower()
-        if key in SCORES[self._mode]:
+        key = sklearn_scorer._score_func.__name__ if sklearn_scorer else str(loss).strip().lower()
+        if sklearn_scorer is None and key in SCORES[self._mode]:
             spec = ScoreSpec(key, *SCORES[self._mode][key])
         else:
             try:
-                sklearn_scorer = get_scorer(key)
+                sklearn_scorer = sklearn_scorer or get_scorer(key)
             except ValueError as exc:
                 from sklearn.metrics import get_scorer_names
 
@@ -852,7 +854,9 @@ class BaseModel(ABC):
 
     def _score_estimator(self, model, X, y):
         if self._score_spec.estimator_scorer is not None:
-            value = finite_score(self._score_spec.name, self._score_spec.estimator_scorer(model, X, y))
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UndefinedMetricWarning)  # A class never predicted scores 0.
+                value = finite_score(self._score_spec.name, self._score_spec.estimator_scorer(model, X, y))
             return -value if self._score_spec.direction == "minimize" else value
 
         uses_scores = self._score_spec.response == "score"

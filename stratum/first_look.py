@@ -59,6 +59,7 @@ def run_inspect(file: str, target: str | None = None) -> dict:
     notes = []
     if target is None:
         df = load_csv(file)
+        notes = df.attrs["notes"]
     else:
         df, notes = labeled_rows(file, target)
     profile = run_profile(file, target=target)
@@ -94,7 +95,7 @@ def run_inspect(file: str, target: str | None = None) -> dict:
     risks = [_explain(flag, target) for flag in flags]
     notes += [
         f"Check: dates in `{name}` could be day first or month first. Stratum reads them month first; if that is "
-        "wrong, save them as YYYY-MM-DD."
+        f"wrong, run this again with --day-first {shlex.quote(str(name))}."
         for name in (flag["column_name"] for flag in flags if flag["flag_type"] == "temporal")
         if unclear_date_order(df[name])
     ]

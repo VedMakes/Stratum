@@ -57,7 +57,7 @@ def run_validate(
     if purpose == "final" and dataset_fingerprint == frozen["dataset_fingerprint"]:
         return {"error": "Final evaluation data must be independent of the candidate's training dataset."}
     selection = (run.get("training_policy") or {}).get("selection") or {}
-    selection_metric = selection.get("metric")
+    selection_metric, positive_label = selection.get("metric"), selection.get("positive_label")
     if selection_metric:
         try:
             resolve_scorer(selection_metric)
@@ -83,11 +83,11 @@ def run_validate(
         predictions, scores = predict_scores(estimator, X)
         metrics = evaluate_predictions(
             run["task"], y, predictions, scores,
-            class_labels=getattr(estimator, "classes_", None),
+            class_labels=getattr(estimator, "classes_", None), positive_label=positive_label,
         )
         if selection_metric:
             metric_name, metric_value, _ = score_estimator(
-                estimator, X, y, selection_metric
+                estimator, X, y, selection_metric, positive_label
             )
             metrics[metric_name] = metric_value
     except Exception as exc:

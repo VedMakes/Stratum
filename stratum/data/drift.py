@@ -205,11 +205,12 @@ def run_drift_profile(
     psi_significant_threshold: float = .2,
     psi_high_threshold: float = .5,
     p_value_threshold: float = .05,
+    like: str | None = None,
 ) -> dict:
     _validate_thresholds(
         psi_mild_threshold, psi_significant_threshold, psi_high_threshold, p_value_threshold
     )
-    cur = load_csv(current)
+    cur = load_csv(current, like=like)
     columns = []
     warnings = []
     reference_rows = int(reference_profile.get("rows", 0))
@@ -265,8 +266,8 @@ def run_drift(
     _validate_thresholds(
         psi_mild_threshold, psi_significant_threshold, psi_high_threshold, p_value_threshold
     )
-    ref = load_csv(reference)
-    cur = load_csv(current)
+    ref = load_csv(reference, like=current)
+    cur = load_csv(current, like=reference)
     sid = ensure_session(sid, reference, target or "")
     target = target or get_session(sid)["target_col"]
     columns = [col for col in ref.columns if col != target]

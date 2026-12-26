@@ -33,7 +33,7 @@ class FakeResult:
     def predict(self, X):
         return self.estimator.predict(X)
 
-    def evaluate(self, X, y):
+    def evaluate(self, X, y, positive_label=None):
         predictions = self.predict(X)
         return {
             "accuracy": float(accuracy_score(y, predictions)),

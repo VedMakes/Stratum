@@ -9,7 +9,9 @@ from ..columns import labeled_rows
 from ..common import Stop, json_safe, tool
 from ..data.splitter import file_sha256, frame_fingerprint
 from ..session import get_artifacts, get_candidate_freeze, save_artifact
-from .eval_common import load_run_model, match_positive_label, operating_point_report, select_positive
+from .eval_common import (
+    load_run_model, match_positive_label, operating_point_report, select_positive, trained_positive_label,
+)
 from .split_common import _load_saved_split, repeatable_split, walk_forward
 
 METRICS = {"positive_f1", "balanced_accuracy"}
@@ -104,7 +106,9 @@ def run_operating_point(
     if run["task"] != "classification" or len(classes) != 2 or not hasattr(estimator, "predict_proba"):
         return {"error": "An operating point needs a binary classifier with class probabilities."}
     try:
-        positive = match_positive_label(classes, positive_label)
+        positive = match_positive_label(
+            classes, trained_positive_label(run) if positive_label is None else positive_label
+        )
     except ValueError as exc:
         return {"error": str(exc)}
     if positive is None:

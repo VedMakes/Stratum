@@ -101,6 +101,11 @@ CREATE TABLE IF NOT EXISTS evaluation_uses (
     purpose TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL,
     created_at TEXT NOT NULL
 );"""
+CREATE_DAY_FIRST = """
+CREATE TABLE IF NOT EXISTS day_first (
+    file TEXT NOT NULL, column_name TEXT NOT NULL, PRIMARY KEY (file, column_name)
+);"""
+
 CREATE_CANDIDATE_FREEZES = """
 CREATE TABLE IF NOT EXISTS candidate_freezes (
     model_id TEXT PRIMARY KEY, freeze_id TEXT NOT NULL UNIQUE, sid TEXT NOT NULL,
@@ -183,7 +188,7 @@ def _connect(db_path: str | Path | None = None) -> sqlite3.Connection:
 
 
 # Raise this whenever _initialize gains a table or column.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def _initialize(conn: sqlite3.Connection) -> None:
@@ -201,7 +206,7 @@ def _initialize(conn: sqlite3.Connection) -> None:
         CREATE_DECISIONS, CREATE_JOURNAL, CREATE_EXPERIMENT_SPECS,
         CREATE_ASSESSMENTS, CREATE_INVALIDATIONS, CREATE_EVIDENCE, CREATE_FINDINGS,
         CREATE_PROVIDER_EXECUTIONS, CREATE_PROVIDER_HEALTH,
-        CREATE_EVALUATION_USES, CREATE_CANDIDATE_FREEZES,
+        CREATE_EVALUATION_USES, CREATE_CANDIDATE_FREEZES, CREATE_DAY_FIRST,
     ):
         conn.execute(statement)
     existing = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
@@ -580,6 +585,25 @@ def get_assurance_records(sid: str, db_path: str | Path | None = None) -> dict:
             ).fetchall()
             result[key] = [json.loads(row["payload"]) for row in rows]
     return result
+
+
+def set_day_first(file: str, columns: list[str]) -> None:
+    path = str(Path(file).expanduser().resolve())
+    with _connect() as conn:
+        conn.execute("DELETE FROM day_first WHERE file=?", (path,))
+        conn.executemany("INSERT INTO day_first VALUES (?, ?)", [(path, name) for name in dict.fromkeys(columns)])
+
+
+def get_day_first(*files: str | None) -> list[str]:
+    """Date columns the user called day first in any of these files."""
+    paths = [str(Path(file).expanduser().resolve()) for file in files if file]
+    if not _db_path().exists():
+        return []
+    with _connect() as conn:
+        rows = conn.execute(
+            f"SELECT DISTINCT column_name FROM day_first WHERE file IN ({','.join('?' * len(paths))}) ORDER BY 1", paths
+        )
+        return [row[0] for row in rows]
 
 
 def create_session(

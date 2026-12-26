@@ -53,8 +53,8 @@ class TrainingResult:
         finally:
             self.model._score_spec = previous
 
-    def evaluate(self, X, y):
-        return self.model.evaluate(X, y)
+    def evaluate(self, X, y, **options):
+        return self.model.evaluate(X, y, **options)
 
     def get_feature_importance(self, X=None, y=None, n_repeats=3):
         estimator = self.model.final_estimator(self.estimator)

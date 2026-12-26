@@ -19,7 +19,7 @@ from sklearn.metrics import (
 )
 
 
-def classification_metrics(y_true, y_pred, y_score=None, class_labels=None) -> dict:
+def classification_metrics(y_true, y_pred, y_score=None, class_labels=None, positive_label=None) -> dict:
     y_true = np.asarray(y_true)
     y_pred = np.asarray(y_pred)
     labels = list(class_labels) if class_labels is not None else list(pd.unique(y_true))
@@ -48,13 +48,14 @@ def classification_metrics(y_true, y_pred, y_score=None, class_labels=None) -> d
             if y_score.ndim != 2 or y_score.shape[1] != len(labels):
                 return metrics
             if len(labels) == 2:
-                positive = labels[1]
+                column = 1 if positive_label is None else labels.index(positive_label)
+                positive, y_score = labels[column], y_score[:, column]
                 metrics["positive_class"] = str(positive)
                 binary_true = (y_true == positive).astype(int)
-                metrics["pr_auc"] = float(average_precision_score(binary_true, y_score[:, 1]))
-                metrics["brier_score"] = float(brier_score_loss(binary_true, y_score[:, 1]))
+                metrics["pr_auc"] = float(average_precision_score(binary_true, y_score))
+                metrics["brier_score"] = float(brier_score_loss(binary_true, y_score))
                 try:
-                    metrics["roc_auc"] = float(roc_auc_score(binary_true, y_score[:, 1]))
+                    metrics["roc_auc"] = float(roc_auc_score(binary_true, y_score))
                 except ValueError:
                     pass
             elif len(labels) > 2:

@@ -8,7 +8,7 @@ from ..common import tool
 
 
 # Raise this when the audit can find something new, so files audited earlier are checked again.
-AUDIT_RULES = 4
+AUDIT_RULES = 5
 
 
 def saved_audits(sid: str, file: str, target: str) -> list[dict]:

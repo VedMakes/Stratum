@@ -391,7 +391,7 @@ def test_approved_assessment_trains_only_confirmed_features(tmp_path, monkeypatc
         def predict_proba(self, frame):
             return np.tile([0.6, 0.4], (len(frame), 1))
 
-        def evaluate(self, frame, target):
+        def evaluate(self, frame, target, positive_label=None):
             predictions = self.predict(frame)
             return {
                 "accuracy": float(accuracy_score(target, predictions)),

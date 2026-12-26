@@ -71,6 +71,21 @@ accepts `--time-col` or `--group-col` to create the matching split itself, and
 `--keep-feature` to use a flagged column after you have checked it. The steps
 below do the same work one command at a time.
 
+Three things Stratum cannot always tell from a file:
+
+- **Which class matters.** `train --positive-label yes` names the class to
+  catch. `precision`, `recall` and `average_precision` then score that class, and
+  `validate`, `stability`, `predict` and the operating point use it by default.
+  `f1` stays weighted over all classes.
+- **Day first or month first.** `--day-first COLUMN` on `inspect`, `profile` or
+  `train` says the dates are like `31/12/2024`. Stratum remembers it for that
+  file and for new files scored with its models; exported scripts include it.
+  Agents pass `day_first` to `stratum_profile`; an empty list forgets it.
+- **Numbers written as text.** `$1,200`, `12%` and columns with `N.A` or `-`
+  among numbers are read as numbers, with a note. A column that mixes currencies,
+  or holds any other text, stays as categories. `1,234` is read as 1234, never as
+  a decimal comma.
+
 The CLI provides direct local access to the same profiling, audit, split,
 training, validation, reporting, and artifact workflows. This synthetic example
 contains no real customer data, so its model metrics are not evidence of useful

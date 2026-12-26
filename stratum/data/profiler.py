@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import chi2_contingency, pointbiserialr
 
-from ..columns import is_number
+from ..columns import is_number, state_day_first
 from ..common import json_safe, load_csv, tool
 from ..ml.policy import infer_task
 from ..session import ensure_session, find_reusable_session, get_journal, log_event, save_artifact, set_session_goal
@@ -150,10 +150,12 @@ def detect_constant_and_quasi_constant(
 @tool
 def run_profile(
     file: str, target: str | None = None, sid: str | None = None, goal: str | None = None,
-    new_session: bool = False, include_values: bool = False,
+    new_session: bool = False, include_values: bool = False, day_first: list[str] | None = None,
 ) -> dict:
     if new_session and sid:
         return {"error": "Pass either sid or new_session, not both."}
+    if day_first is not None:
+        state_day_first(file, day_first)
     df = load_csv(file, target)
     question = goal.strip()[:1000] if goal and goal.strip() else ""
     reused = None
@@ -218,6 +220,7 @@ def run_profile(
         "memory_mb": round(float(df.memory_usage(deep=True).sum() / 1e6), 4),
         "columns": columns,
         "top_correlations": correlations[:10],
+        "notes": df.attrs["notes"],
         "datetime_columns": detect_datetime_columns(df),
         "missing_patterns": profile_missing_patterns(df),
         "quasi_constant_columns": detect_constant_and_quasi_constant(df),

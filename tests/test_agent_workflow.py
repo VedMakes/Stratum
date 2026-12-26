@@ -30,7 +30,7 @@ class WorkflowResult:
     def predict(self, X):
         return WorkflowPredictor().predict(X)
 
-    def evaluate(self, X, y):
+    def evaluate(self, X, y, positive_label=None):
         return {"accuracy": float(np.mean(self.predict(X) == np.asarray(y)))}
 
     def get_feature_importance(self, X, y):

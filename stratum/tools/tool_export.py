@@ -72,6 +72,8 @@ from stratum.ml import train
 TARGET = {run["target_col"]!r}
 FEATURES = {run["feature_names"]!r}
 PARAMS = {run["best_params"]!r}
+# Date columns written day first, such as 31/12/2024.
+DAY_FIRST = {(run.get("training_policy") or {}).get("day_first", [])!r}
 SOURCE_SHA256 = {split.get("source_sha256")!r}
 # None, or the rule chosen for this run: a positive label with a threshold or a top_k.
 RULE = {latest_operating_point(run)!r}
@@ -96,7 +98,7 @@ def main(csv_path, output_path):
         same_data = hashlib.sha256(source.read()).hexdigest() == SOURCE_SHA256
     if not same_data:
         print("Note: this is not the CSV the run used, so its scores and rule may not carry over.")
-    df, warnings, error = load_labeled(csv_path, TARGET)
+    df, warnings, error = load_labeled(csv_path, TARGET, day_first=DAY_FIRST)
     if error:
         raise SystemExit(error["error"])
     print(*warnings, sep="\\n", end="\\n" if warnings else "")

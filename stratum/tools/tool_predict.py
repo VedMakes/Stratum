@@ -10,7 +10,9 @@ import pandas as pd
 from ..common import json_safe, load_csv, tool
 from ..data.contracts import compare_to_contract
 from ..session import get_artifacts_by_kind, save_artifact
-from .eval_common import find_run, load_run_model, match_positive_label, select_positive, stop_if_blocked
+from .eval_common import (
+    find_run, load_run_model, match_positive_label, select_positive, stop_if_blocked, trained_positive_label,
+)
 from .tool_operating_point import latest_operating_point
 from .tool_schema_check import latest_contract
 
@@ -58,7 +60,7 @@ def run_predict(
         if saved_path.resolve() == Path(file).expanduser().resolve() or not _is_own_predictions_file(saved_path):
             return {"error": f"overwrite only replaces predictions files Stratum wrote: {saved_path}"}
 
-    df = load_csv(file)
+    df = load_csv(file, like=run.get("dataset_path"))
     features = list(run.get("feature_names") or [])
     if not features:
         return {"error": f"Model '{model_id}' does not record feature names."}
@@ -94,6 +96,8 @@ def run_predict(
     except Exception as exc:
         return {"error": f"Prediction failed: {type(exc).__name__}: {exc}"}
 
+    if positive_label is None:
+        positive_label = trained_positive_label(run)
     try:
         positive = match_positive_label(classes, positive_label)
     except ValueError as exc:

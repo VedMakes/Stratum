@@ -31,7 +31,7 @@ def run_schema_check(
     contract = None
     contract_source = None
     if reference_file:
-        ref = load_csv(reference_file, target)
+        ref = load_csv(reference_file, target, like=file)
         contract = build_data_contract(ref, target)
         contract_source = reference_file
     elif run:
@@ -52,7 +52,7 @@ def run_schema_check(
     else:
         return {"error": "Provide model_id, sid, or reference_file to choose a schema contract."}
 
-    df = load_csv(file)
+    df = load_csv(file, like=reference_file or (run or {}).get("dataset_path"))
     result = compare_to_contract(
         contract,
         df,

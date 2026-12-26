@@ -8,6 +8,7 @@ from .eval_common import (
     evaluate_predictions,
     load_labeled_frame,
     load_run_model,
+    trained_positive_label,
     predict_scores,
 )
 
@@ -32,8 +33,8 @@ def run_group_evaluation(
 
     try:
         predictions, scores = predict_scores(estimator, X)
-        class_labels = getattr(estimator, "classes_", None)
-        overall = evaluate_predictions(run["task"], y, predictions, scores, class_labels)
+        class_labels, positive_label = getattr(estimator, "classes_", None), trained_positive_label(run)
+        overall = evaluate_predictions(run["task"], y, predictions, scores, class_labels, positive_label)
     except Exception as exc:
         return {"error": f"Group evaluation failed: {type(exc).__name__}: {exc}"}
 
@@ -53,7 +54,7 @@ def run_group_evaluation(
         label = "<missing>" if pd.isna(value) else str(value)
         try:
             metrics = evaluate_predictions(
-                run["task"], group_y, group_predictions, group_scores, class_labels
+                run["task"], group_y, group_predictions, group_scores, class_labels, positive_label
             )
         except Exception as exc:
             return {"error": f"Metrics failed for group {label!r}: {type(exc).__name__}: {exc}"}

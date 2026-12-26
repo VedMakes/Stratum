@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sklearn.exceptions import ConvergenceWarning
+from sklearn.exceptions import ConvergenceWarning, UndefinedMetricWarning
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.model_selection import GroupKFold, TimeSeriesSplit
 from sklearn.tree import DecisionTreeClassifier, export_text
@@ -26,6 +26,7 @@ from .eval_common import (
     calibration_bins,
     evaluation_warnings,
     evaluate_predictions,
+    match_positive_label,
     inference_timing,
     residual_summary,
 )
@@ -131,6 +132,7 @@ def _baseline_evaluation(
     model_metrics: dict,
     selection_metric: str | None = None,
     selection_direction: str | None = None,
+    positive_label=None,
 ) -> dict:
     dummy = DummyClassifier(strategy="prior") if task == "classification" else DummyRegressor(strategy="mean")
     dummy.fit(np.zeros((len(y_train), 1)), np.asarray(y_train))
@@ -138,7 +140,7 @@ def _baseline_evaluation(
     baseline_scores = dummy.predict_proba(np.zeros((len(y_test), 1))) if task == "classification" else None
     baseline_metrics = evaluate_predictions(
         task, y_test, baseline_predictions, baseline_scores,
-        class_labels=getattr(dummy, "classes_", None),
+        class_labels=getattr(dummy, "classes_", None), positive_label=positive_label,
     )
     selected_metric = selection_metric or (
         "f1_weighted" if task == "classification" else "rmse"
@@ -147,7 +149,7 @@ def _baseline_evaluation(
     direction = selection_direction or resolve_scorer(selected_metric)[2]
     if metric not in baseline_metrics:
         baseline_metrics[metric] = score_estimator(
-            dummy, np.zeros((len(y_test), 1)), np.asarray(y_test), selected_metric
+            dummy, np.zeros((len(y_test), 1)), np.asarray(y_test), selected_metric, positive_label
         )[1]
     if metric not in model_metrics or metric not in baseline_metrics:
         comparison = {
@@ -400,7 +402,7 @@ def _audit_features(
     return audit_artifacts
 
 
-def _check_classes(y_train: pd.Series, metric: str | None, sid: str) -> None:
+def _check_classes(y_train: pd.Series, metric: str | None, sid: str, positive_label=None) -> None:
     if y_train.nunique(dropna=True) < 2:
         raise Stop("Training split must contain at least two target classes.")
     if metric is None:
@@ -423,11 +425,12 @@ def _check_classes(y_train: pd.Series, metric: str | None, sid: str) -> None:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            score_estimator(DummyClassifier(strategy="prior").fit(rows, y_train), rows, y_train, metric)
+            score_estimator(DummyClassifier(strategy="prior").fit(rows, y_train), rows, y_train, metric, positive_label)
     except ValueError as exc:
         raise Stop(
             f"The metric '{metric}' cannot score this target's labels ({str(exc).rstrip('.')}). "
-            "Metrics that need one positive class work only on a target coded 0 and 1.",
+            "Metrics about one class, such as precision, need a target with two classes and the one to catch: "
+            "pass positive_label (--positive-label).",
             error_code="metric_unsuitable",
             sid=sid,
             metric_examples=["balanced_accuracy", "f1_macro", "precision_macro", "roc_auc_ovr_weighted"],
@@ -473,6 +476,12 @@ def _split_folds(train_df: pd.DataFrame, split_metadata: dict):
     return None, None, {}
 
 
+def _model_metric(metric: str, positive_label):
+    """The metric as the model takes it: a scorer when it depends on the positive label, else its name."""
+    scorer = resolve_scorer(metric, positive_label)[3]
+    return scorer if "pos_label" in scorer._kwargs else metric
+
+
 def _fit(*args, **kwargs):
     """Train, turning convergence warnings into notes for the user."""
     notes = []
@@ -485,17 +494,19 @@ def _fit(*args, **kwargs):
                 "The model stopped before it fully settled, so its score may change a little if you train again "
                 "with a higher max_iter."
             )
-        else:
+        elif not issubclass(item.category, UndefinedMetricWarning):  # A class never predicted scores 0.
             warnings.warn_explicit(item.message, item.category, item.filename, item.lineno)
     return result, notes
 
 
 def _holdout_evaluation(
-    result, task: str, y_train, X_test, y_test, metrics: dict, metric: str, direction: str, notes: list[str]
+    result, task: str, y_train, X_test, y_test, metrics: dict, metric: str, direction: str, notes: list[str],
+    positive_label=None,
 ) -> dict:
     """Everything the test rows say about the model; `notes` are warnings found before scoring."""
     evaluation = _baseline_evaluation(
-        task, y_train, y_test, metrics, selection_metric=metric, selection_direction=direction
+        task, y_train, y_test, metrics, selection_metric=metric, selection_direction=direction,
+        positive_label=positive_label,
     )
     found = evaluation["warnings"]
     found.extend(notes)
@@ -588,6 +599,7 @@ def run_train(
     experiment_id: str | None = None,
     metric: str | None = None,
     metric_direction: str | None = None,
+    positive_label=None,
     search_space: dict | None = None,
     search_space_mode: str = "replace",
     params: dict | None = None,
@@ -632,7 +644,14 @@ def run_train(
     X_train, y_train = train_df[feature_columns], train_df[target]
     X_test, y_test = test_df[feature_columns], test_df[target]
     if task == "classification":
-        _check_classes(y_train, metric, sid)
+        if positive_label is not None:
+            try:
+                positive_label = match_positive_label(y_train.unique().tolist(), positive_label)
+            except ValueError as exc:
+                return {"error": str(exc), "sid": sid}
+        _check_classes(y_train, metric, sid, positive_label)
+    elif positive_label is not None:
+        return {"error": "positive_label needs a classification target.", "sid": sid}
 
     validation_plan = (active_spec or {}).get("validation_plan")
     if validation_plan is not None:
@@ -660,7 +679,7 @@ def run_train(
             crossval=crossval,
             cv_splitter=cv_splitter if tune else None,
             cv_groups=cv_groups if tune else None,
-            metric=metric,
+            metric=metric if positive_label is None or metric is None else _model_metric(metric, positive_label),
             metric_direction=metric_direction,
             search_space=search_space,
             search_space_mode=search_space_mode,
@@ -679,10 +698,15 @@ def run_train(
         )
         prior_uses = save_evaluation_use(planned_use)
         evaluation_use = planned_use
-        metrics = result.evaluate(X_test, y_test)
+        metrics = result.evaluate(X_test, y_test, positive_label=positive_label)
         if metric_key(selection_metric) not in metrics:
             metrics[metric_key(selection_metric)] = float(result.score(X_test, y_test))
         cautions = []
+        if positive_label is not None and selection_metric.strip().lower() == "f1":
+            cautions.append(
+                f"f1 here averages over both classes. To judge only '{positive_label}', use precision, recall or "
+                "average_precision."
+            )
         if not split_id:
             cautions.append(
                 f"No split was chosen, so the test rows are a {split_metadata['strategy']} 20% of the file. If rows follow "
@@ -698,7 +722,7 @@ def run_train(
             )
         evaluation = _holdout_evaluation(
             result, task, y_train, X_test, y_test, metrics, selection_metric, direction,
-            cautions + notes + fit_notes,
+            cautions + notes + fit_notes, positive_label,
         )
         evaluation["operational"] = {
             "training_wall_seconds": float(training_wall_seconds),
@@ -739,9 +763,11 @@ def run_train(
             and flag["status"] != "pending"
         ],
     }
+    training_policy["day_first"] = df.attrs["day_first"]
     training_policy["selection"] = {
         "metric": selection_metric,
         "direction": direction,
+        "positive_label": positive_label,
         "cv_strategy": (
             split_metadata.get("cv_strategy", "configured_by_training_policy") if tune else "not_tuned"
         ),

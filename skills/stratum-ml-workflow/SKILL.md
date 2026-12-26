@@ -56,6 +56,10 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
   read-only repository snapshot for the exact dataset; missing or failed DVC
   checks are not evidence of clean lineage. The tool does not pull data,
   configure remotes, or run pipelines.
+- If `inspect` or the user shows dates such as 03/04/2024 that could be either
+  order, ask which it is; for day first, pass `day_first` to `stratum_profile`.
+- For a yes/no target where one class matters more, ask which one and pass it as
+  `positive_label` to `stratum_train`.
 - For a specific binary-outcome relationship, clarify the positive label and
   select only the relevant 1-10 features before calling `stratum_association`.
   Explain effect direction/strength, intervals, support, and adjusted p-values.

@@ -18,7 +18,7 @@ from ..common import Stop, json_safe, tool
 from ..data.splitter import file_sha256, frame_fingerprint
 from ..session import save_artifact
 from ..scoring import resolve_scorer
-from .eval_common import load_labeled_frame, load_run_model
+from .eval_common import load_labeled_frame, load_run_model, trained_positive_label
 from .split_common import _load_saved_split, _ordered_time_values, walk_forward
 
 
@@ -212,7 +212,7 @@ def run_stability(
         for repeat in range(repeats):
             scores = cross_val_score(
                 clone(estimator), df[features], df[target], cv=design.make_cv(seed + repeat), groups=design.groups,
-                scoring=scorer, n_jobs=None, error_score="raise",
+                scoring=resolve_scorer(scorer, trained_positive_label(run))[3], n_jobs=None, error_score="raise",
             )
             signed = -scores if scorer.startswith("neg_") else scores
             scores_by_repeat.append([float(score) for score in signed])

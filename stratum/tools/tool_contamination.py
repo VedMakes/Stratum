@@ -20,8 +20,8 @@ def run_contamination(
     id_col: str | None = None,
     time_col: str | None = None,
 ) -> dict:
-    train = load_csv(train_file)
-    test = load_csv(test_file)
+    train = load_csv(train_file, like=test_file)
+    test = load_csv(test_file, like=train_file)
 
     common = [col for col in train.columns if col in test.columns]
     feature_cols = [col for col in common if col != target]

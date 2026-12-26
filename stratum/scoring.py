@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import math
+import warnings
+from inspect import signature
 
-from sklearn.metrics import get_scorer
+from sklearn.exceptions import UndefinedMetricWarning
+from sklearn.metrics import get_scorer, make_scorer
 
 
 _ALIASES = {
@@ -42,7 +45,8 @@ def validated_metric_result(metric, value, direction):
     return metric, numeric, direction
 
 
-def resolve_scorer(metric: str):
+def resolve_scorer(metric: str, positive_label=None):
+    """`positive_label` binds metrics about one class, such as precision; the others ignore it."""
     if not isinstance(metric, str) or not metric.strip():
         raise ValueError("metric must be a non-empty scorer name.")
     requested = metric.strip().lower()
@@ -51,6 +55,13 @@ def resolve_scorer(metric: str):
         scorer = get_scorer(scorer_name)
     except ValueError as exc:
         raise ValueError(f"Unknown metric/scorer '{metric}'.") from exc
+    options = scorer._kwargs
+    if (positive_label is not None and "pos_label" in signature(scorer._score_func).parameters
+            and options.get("average", "binary") == "binary"):
+        scorer = make_scorer(
+            scorer._score_func, response_method=scorer._response_method,
+            greater_is_better=scorer._sign > 0, **{**options, "pos_label": positive_label},
+        )
     direction = "maximize" if scorer._sign > 0 else "minimize"
     return metric_name, scorer_name, direction, scorer
 
@@ -84,8 +95,10 @@ def primary_metric(run: dict) -> tuple[str | None, float | None, str]:
     return validated_metric_result(name, metrics[name], recorded_direction)
 
 
-def score_estimator(estimator, X, y, metric: str) -> tuple[str, float, str]:
-    metric_name, _, direction, scorer = resolve_scorer(metric)
-    signed_value = float(scorer(estimator, X, y))
+def score_estimator(estimator, X, y, metric: str, positive_label=None) -> tuple[str, float, str]:
+    metric_name, _, direction, scorer = resolve_scorer(metric, positive_label)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UndefinedMetricWarning)  # A class never predicted scores 0.
+        signed_value = float(scorer(estimator, X, y))
     value = -signed_value if direction == "minimize" else signed_value
     return metric_name, value, direction

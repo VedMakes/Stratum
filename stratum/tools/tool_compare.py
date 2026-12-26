@@ -5,7 +5,7 @@ from numbers import Real
 from ..session import get_artifacts
 from ..scoring import primary_metric as _primary
 from ..common import tool
-from .eval_common import find_run
+from .eval_common import find_run, trained_positive_label
 
 
 def _comparability(a: dict, b: dict, metric_a: str, metric_b: str,
@@ -27,7 +27,9 @@ def _comparability(a: dict, b: dict, metric_a: str, metric_b: str,
         "same_holdout": bool(test_a and test_b and test_a == test_b),
         "same_training_partition": bool(train_a and train_b and train_a == train_b),
         "same_task": bool(a.get("task") and b.get("task") and a["task"] == b["task"]),
-        "same_primary_metric": metric_a == metric_b and direction_a == direction_b,
+        "same_primary_metric": (metric_a, direction_a, trained_positive_label(a)) == (
+            metric_b, direction_b, trained_positive_label(b)
+        ),
     }
     reasons = [name for name, matches in checks.items() if not matches]
     return {**checks, "comparable": not reasons, "reasons": reasons}
