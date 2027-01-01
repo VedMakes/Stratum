@@ -68,6 +68,7 @@ def test_extend_keeps_the_default_search_space():
 
 
 def test_catboost_applies_requested_params():
+    pytest.importorskip("catboost")
     X = pd.DataFrame({"x": np.arange(60.), "z": np.tile([0., 1.], 30)})
     y = pd.Series(np.tile([0, 1], 30))
     result = train("classification", "catboost", X, y, params={"iterations": 7, "depth": 2})
@@ -78,6 +79,7 @@ def test_catboost_applies_requested_params():
 
 @pytest.mark.parametrize("model", ["catboost", "lightgbm"])
 def test_boosting_models_tune_native_params_for_binary_and_multiclass(model):
+    pytest.importorskip(model)
     X = pd.DataFrame({"x": np.arange(90.), "z": np.tile([0., 1., 2.], 30)})
     for classes in (2, 3):
         y = pd.Series(np.arange(90) % classes)

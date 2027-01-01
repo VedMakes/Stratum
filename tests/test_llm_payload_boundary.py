@@ -134,6 +134,8 @@ def test_provider_sdk_wire_body_excludes_sensitive_dataset_values(
     if provider == "openai":
         assert request["headers"]["authorization"] == "Bearer test-provider-key"
     else:
-        assert request["headers"]["x-api-key"] == "test-provider-key"
+        # Anthropic SDK 2 sends the key as a bearer token; earlier versions use x-api-key.
+        headers = request["headers"]
+        assert "test-provider-key" in (headers.get("x-api-key"), headers.get("authorization", "").removeprefix("Bearer "))
     if operation == "engineer":
         assert "class_0" in body and "class_1" in body

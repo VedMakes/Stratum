@@ -4,6 +4,7 @@ import pytest
 
 matplotlib = pytest.importorskip("matplotlib")
 matplotlib.use("Agg")
+pytest.importorskip("seaborn")
 
 from stratum.ml import train
 
