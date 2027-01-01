@@ -1,37 +1,25 @@
 from __future__ import annotations
 
 import math
-import warnings
 
 import pandas as pd
+
+from ..columns import as_text, is_datetime_column, is_number, parse_times
+from ..privacy import PII_RE
 
 
 MAX_CATEGORIES = 50
 
 
-def _detect_datetime_columns(df: pd.DataFrame) -> set[str]:
-    columns = set()
-    for col in df.select_dtypes(include=["object", "string"]).columns:
-        sample = df[col].dropna().head(50)
-        if sample.empty:
-            continue
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            parsed = pd.to_datetime(sample, errors="coerce")
-        if parsed.notna().mean() >= .8:
-            columns.add(str(col))
-    columns.update(
-        str(col) for col in df.columns
-        if pd.api.types.is_datetime64_any_dtype(df[col])
-    )
-    return columns
+def detect_datetime_columns(df: pd.DataFrame) -> list[str]:
+    return [str(col) for col in df.columns if is_datetime_column(df[col])]
 
 
 def build_data_contract(
     df: pd.DataFrame, target: str | None = None, features: list[str] | None = None
 ) -> dict:
     selected = features or [col for col in df.columns if col != target]
-    datetime_cols = _detect_datetime_columns(df)
+    datetime_cols = set(detect_datetime_columns(df))
     columns = {}
     for col in selected:
         if col not in df.columns:
@@ -43,7 +31,7 @@ def build_data_contract(
             "n_unique": int(series.nunique(dropna=True)),
             "is_datetime": str(col) in datetime_cols or pd.api.types.is_datetime64_any_dtype(series),
         }
-        if pd.api.types.is_numeric_dtype(series):
+        if is_number(series):
             clean = pd.to_numeric(series, errors="coerce").dropna()
             item["numeric"] = {
                 "min": float(clean.min()) if len(clean) else None,
@@ -54,7 +42,7 @@ def build_data_contract(
                 "p99": float(clean.quantile(.99)) if len(clean) else None,
             }
         elif item["n_unique"] <= MAX_CATEGORIES:
-            item["categories"] = sorted(series.dropna().astype(str).unique().tolist())
+            item["categories"] = sorted(as_text(series.dropna()).unique().tolist())
         columns[str(col)] = item
     return {
         "rows": int(len(df)),
@@ -134,7 +122,7 @@ def compare_to_contract(
             ))
 
         if spec.get("is_datetime"):
-            parsed = pd.to_datetime(series.dropna().head(100), errors="coerce")
+            parsed = parse_times(series.dropna().head(100))
             parse_rate = float(parsed.notna().mean()) if len(parsed) else 1.0
             if parse_rate < .8:
                 issues.append(_issue(
@@ -144,7 +132,7 @@ def compare_to_contract(
                 ))
 
         numeric = spec.get("numeric")
-        if numeric and pd.api.types.is_numeric_dtype(series):
+        if numeric and is_number(series):
             clean = pd.to_numeric(series, errors="coerce").dropna()
             if len(clean):
                 expected_min, expected_max = numeric.get("min"), numeric.get("max")
@@ -159,13 +147,14 @@ def compare_to_contract(
 
         categories = spec.get("categories")
         if categories is not None:
-            seen = set(series.dropna().astype(str).unique())
+            seen = set(as_text(series.dropna()).unique())
             unseen = sorted(seen - set(categories))
             if unseen:
                 issues.append(_issue(
                     "warning", "unseen_categories", col,
                     f"Column '{col}' has {len(unseen)} unseen categor(ies).",
-                    unseen_categories=unseen[:20],
+                    **({"values_withheld": "column name suggests personal data"}
+                       if PII_RE.search(str(col)) else {"unseen_categories": unseen[:20]}),
                 ))
 
     blockers = sum(item["severity"] == "blocker" for item in issues)

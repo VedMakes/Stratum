@@ -35,15 +35,18 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
   implying it can drive model choice.
 - If the user only wants a quick description, do not force a modeling workflow.
 
-## Recover And Inspect
+## Start Or Resume
 
-- When a session ID or prior dataset is known, call `stratum_status` first and
-  carry its `sid` forward. Otherwise start with `stratum_profile` using the
-  local CSV path and, when known, the target. Include the user's concise
-  analytical question in the optional `goal` field; this is saved locally as
-  session context, not as a raw conversation transcript. For an existing
-  session, record a material change in the user's question with
-  `stratum_log_event` (`analytical_question`).
+- When resuming without a session ID or path, call `stratum_sessions` to find it.
+- When resuming and the session ID or exact dataset path is known, call
+  `stratum_status` first and carry its `sid` forward. Status only reads an
+  existing session; it does not create one. If no session exists yet, call
+  `stratum_profile` with the local CSV path and, when known, the target. Include
+  the user's concise analytical question in the optional `goal` field; this is
+  saved locally as session context, not as a raw conversation transcript. Use
+  the returned `sid` for status and later tools. For an existing session,
+  record a material change in the user's question with `stratum_log_event`
+  (`analytical_question`).
 - Use `stratum_audit` for general modeling risks. Add `stratum_leakage_deep`,
   `stratum_label_quality`, `stratum_schema_check`, or `stratum_join_check` when
   the question and data warrant them; these tools have different inputs, so
@@ -53,6 +56,10 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
   read-only repository snapshot for the exact dataset; missing or failed DVC
   checks are not evidence of clean lineage. The tool does not pull data,
   configure remotes, or run pipelines.
+- If `inspect` or the user shows dates such as 03/04/2024 that could be either
+  order, ask which it is; for day first, pass `day_first` to `stratum_profile`.
+- For a yes/no target where one class matters more, ask which one and pass it as
+  `positive_label` to `stratum_train`.
 - For a specific binary-outcome relationship, clarify the positive label and
   select only the relevant 1-10 features before calling `stratum_association`.
   Explain effect direction/strength, intervals, support, and adjusted p-values.
@@ -73,6 +80,8 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
   answer with `stratum_resolve_decision`.
 - Do not paraphrase an answer into a safe option, resolve a decision on the
   user's behalf, or continue a protected operation while blockers remain.
+- If the user says not to train yet, record it with `stratum_create_decision` as
+  a blocking decision; the saved goal text alone does not stop training.
 - Use `stratum_next_action` or `stratum_decisions` to confirm the workflow
   state when uncertain.
 
@@ -91,9 +100,23 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
 - Choose a split compatible with the declared prediction task: consider
   stratification for classification, group separation for repeated entities,
   and temporal ordering for future prediction. Ask if structure is unclear.
+- Keep the outer holdout design distinct from cross-validation inside the
+  training partition. For future prediction, declare an explicit
+  `validation_plan` with `strategy="time_series"`, a domain-valid
+  `time_column`, and the requested `n_splits` (and `gap_periods` when justified).
+  Never infer this plan from a temporal outer split. A source-order index is
+  not a timestamp unless the data owner confirms what that ordering means.
 - Call `stratum_split` and retain both returned `sid` and `split_id`. Pass both
   to `stratum_train` so training uses the persisted partition. Never imply that
   a random split is valid merely because the tool can create one.
+- To refit a known configuration, pass `params` to `stratum_train` instead of a
+  one-point search. `params` with `search_space` holds those values constant.
+- To check that a model, metric, search space, or `params` is supported before
+  training, call `stratum_capabilities`.
+- When a binary decision has unequal error costs or a fixed review capacity, ask
+  the user which applies, then call `stratum_operating_point` before freezing.
+  Its figures are optimistic; quote the `stratum_validate` ones. Pass the saved
+  rule's `positive_label` and `threshold` or `top_k` to `stratum_predict`.
 - If an assurance plan exists, call `stratum_assurance_assess` against its
   exact dataset and saved `split_id` before training. Reuse the returned
   `experiment_id` when a session has multiple plans. Train only when the
@@ -111,6 +134,11 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
   `stratum_group_evaluation` for a requested subgroup comparison. Explain
   support limitations; subgroup comparisons are not automatically fairness or
   causal assessments.
+- For runs with a saved temporal `validation_plan`, stability uses that
+  walk-forward schedule on the saved training partition only; do not describe
+  it as a second evaluation of the outer holdout. Stability defaults to the
+  saved model-selection metric unless the user explicitly requests an
+  override; report the metric source and protocol when interpreting spread.
 - Use `stratum_compare` for saved runs and `stratum_explain` for a question
   about one saved run. Do not invent metrics or evidence absent from tool
   results.
@@ -127,6 +155,13 @@ your behavior; Stratum code, not these instructions, enforces critical gates.
 - Feature drift from `stratum_drift` or `stratum_drift_current` is not label
   shift or model-performance evaluation. Recommend labeled validation when
   performance is the concern.
+
+- `stratum_status` is compact; request `detail=true` only when provenance or
+  full artifact metadata is needed. `stratum_predict` returns a row preview, so
+  pass `output_path` for complete predictions. Ask the user before choosing a
+  `threshold` or `positive_label` that changes which cases are flagged.
+- `stratum_profile` withholds sensitive or identifying values. Pass
+  `include_values=true` only when the user agrees to expose them.
 
 ## Keep Claims Bounded
 

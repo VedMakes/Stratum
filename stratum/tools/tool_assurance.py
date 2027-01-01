@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 import hashlib
@@ -11,62 +10,51 @@ from datetime import datetime, timezone
 from pathlib import Path
 import uuid
 
+import pandas as pd
+
 from ..assurance import (
     ASSURANCE_POLICY_VERSION, AssuranceAssessment, EvidenceRef, ExperimentSpec,
-    Finding, ProviderExecution,
+    Finding, ProviderExecution, ProviderHealth,
 )
 from ..assurance_runtime import assessment_runtime_identity, missing_required_distributions
 from ..data.contracts import build_data_contract, compare_to_contract
 from ..data.splitter import file_sha256
 from ..integrations.pandera_data import PanderaDataContractProvider
 from ..integrations import PROVIDER_CAPABILITIES
+from ..schemas import TOOL_ASSURANCE_PLAN
 from ..session import (
-    finalize_assessment, get_experiment_specs, get_session, get_workflow_blockers,
-    invalidate_assessments,
+    current_spec, finalize_assessment, get_workflow_blockers, invalidate_assessments, require_session,
+    retire_old_policy,
     save_artifact, save_assessment, save_evidence_ref, save_experiment_spec, save_finding,
     save_provider_execution, save_provider_health,
 )
-from ..common import json_safe, load_csv, stratum_home
+from ..common import Stop, json_safe, load_csv, stratum_home, tool
+from .split_common import _find_split_manifest, _load_saved_split, _ordered_time_values, split_problem
+from .tool_contamination import run_contamination
+from .tool_label_quality import run_label_quality
+from .tool_leakage_deep import run_leakage_deep
 
 
-def _health(
-    provider: str, package: str, capabilities: list[str], checked_at: str,
-    api_check: Callable[[], None],
-) -> dict:
+def _health(provider: str, capabilities: list[str], checked_at: str) -> dict:
+    installed_version = None
     try:
-        installed_version = version(package)
+        installed_version = version(provider)
+        _PROVIDER_API_CHECKS[provider]()
+        status, detail = "available", "Integration API is available; backend connectivity is not checked during planning."
     except PackageNotFoundError:
-        health = {
-            "provider": provider, "installed": False, "version": None,
-            "capabilities": [], "status": "not_installed", "checked_at": checked_at,
-            "detail": f"Distribution '{package}' is not installed.",
-        }
-    else:
-        try:
-            api_check()
-        except (ImportError, AttributeError):
-            health = {
-                "provider": provider, "installed": True, "version": installed_version,
-                "capabilities": [], "status": "unsupported", "checked_at": checked_at,
-                "detail": "The installed package does not expose the API Stratum uses.",
-            }
-        except Exception as exc:
-            health = {
-                "provider": provider, "installed": True, "version": installed_version,
-                "capabilities": [], "status": "unavailable", "checked_at": checked_at,
-                "detail": f"Provider API check failed: {type(exc).__name__}.",
-            }
-        else:
-            health = {
-                "provider": provider, "installed": True, "version": installed_version,
-                "capabilities": capabilities, "status": "available", "checked_at": checked_at,
-                "detail": "Integration API is available; backend connectivity is not checked during planning.",
-            }
-    from ..assurance import ProviderHealth
-    record = ProviderHealth(**health)
+        status, detail = "not_installed", f"Distribution '{provider}' is not installed."
+    except (ImportError, AttributeError):
+        status, detail = "unsupported", "The installed package does not expose the API Stratum uses."
+    except Exception as exc:
+        status, detail = "unavailable", f"Provider API check failed: {type(exc).__name__}."
+    record = ProviderHealth(
+        provider=provider, installed=installed_version is not None, version=installed_version,
+        capabilities=capabilities if status == "available" else [], status=status,
+        checked_at=checked_at, detail=detail,
+    )
     record.validate()
     save_provider_health(record)
-    return health
+    return {name: value for name, value in record.__dict__.items() if name != "schema_version"}
 
 
 def _check_mlflow_api() -> None:
@@ -97,512 +85,460 @@ _PROVIDER_API_CHECKS = {
 }
 
 
-def _saved_split_integrity_error(sid: str, split_id: str, source_sha256: str) -> str | None:
-    from .tool_train import _find_split_manifest
-
-    manifest = _find_split_manifest(sid, split_id)
-    if manifest is None:
-        return "The saved split manifest is unavailable."
-    if manifest.get("source_sha256") != source_sha256:
-        return "The saved split was created from a different source fingerprint."
-    try:
-        if file_sha256(manifest["train_path"]) != manifest.get("train_sha256"):
-            return "The saved training partition changed after creation."
-        if file_sha256(manifest["test_path"]) != manifest.get("test_sha256"):
-            return "The saved test partition changed after creation."
-    except (KeyError, OSError):
-        return "One or more saved split files are unavailable."
-    return None
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
-def _save_check_evidence(
-    sid: str, assessment_id: str, experiment_id: str, spec_version: int,
-    split_id: str, kind: str, result: dict,
-) -> EvidenceRef:
-    scope = {
-        "assessment_id": assessment_id, "experiment_id": experiment_id,
-        "spec_version": spec_version, "split_id": split_id,
-    }
-    payload = json.dumps(json_safe(result), sort_keys=True, indent=2, default=str)
-    digest = hashlib.sha256(payload.encode()).hexdigest()
-    directory = stratum_home() / "assurance" / sid / assessment_id
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if os.name == "posix":
-        directory.chmod(0o700)
-    path = directory / f"{kind}.json"
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(payload, encoding="utf-8")
-    temporary.replace(path)
-    if os.name == "posix":
-        path.chmod(0o600)
-    save_artifact(
-        sid, "assurance_evidence", str(path),
-        metadata={"assessment_id": assessment_id, "check": kind, "sha256": digest, "scope": scope},
-    )
-    return EvidenceRef(
-        evidence_id=f"evidence_{uuid.uuid4().hex[:12]}", kind=kind,
-        uri=path.as_uri(), sha256=digest, scope=scope,
-    )
+class _Assessment:
+    """One assessment of one experiment version; everything saved through it carries the same identifiers."""
+
+    def __init__(self, spec: ExperimentSpec, status: str, split_id: str | None = None):
+        self.record = AssuranceAssessment(
+            assessment_id=f"assess_{uuid.uuid4().hex[:12]}", experiment_id=spec.experiment_id,
+            spec_version=spec.version, sid=spec.sid, mode="assurance", status=status,
+            data_fingerprint=spec.dataset_fingerprint, policy_version=ASSURANCE_POLICY_VERSION,
+            created_at=_now(), split_id=split_id,
+        )
+        self.sid = spec.sid
+        self.ids = {
+            "assessment_id": self.record.assessment_id, "experiment_id": spec.experiment_id,
+            "spec_version": spec.version,
+        }
+        self.scope = {"dataset_fingerprint": spec.dataset_fingerprint, **({"split_id": split_id} if split_id else {})}
+        self.evidence: dict[str, EvidenceRef] = {}
+        self.findings: list[dict] = []
+
+    def save(self) -> None:
+        save_assessment(self.record)
+
+    def add_evidence(self, kind: str, result: dict) -> None:
+        scope = {**self.ids, "split_id": self.record.split_id}
+        payload = json.dumps(json_safe(result), sort_keys=True, indent=2, default=str)
+        digest = hashlib.sha256(payload.encode()).hexdigest()
+        directory = stratum_home() / "assurance" / self.sid / self.record.assessment_id
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.name == "posix":
+            directory.chmod(0o700)
+        path = directory / f"{kind}.json"
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(payload, encoding="utf-8")
+        temporary.replace(path)
+        if os.name == "posix":
+            path.chmod(0o600)
+        save_artifact(
+            self.sid, "assurance_evidence", str(path),
+            metadata={"assessment_id": self.record.assessment_id, "check": kind, "sha256": digest, "scope": scope},
+        )
+        evidence = EvidenceRef(
+            evidence_id=f"evidence_{uuid.uuid4().hex[:12]}", kind=kind, uri=path.as_uri(), sha256=digest, scope=scope,
+        )
+        save_evidence_ref(self.sid, evidence)
+        self.evidence[kind] = evidence
+
+    def add_finding(self, rule_id: str, *, evidence: str | None = None, scope: dict | None = None, **text) -> None:
+        """Save a finding; `evidence` names the check behind it. Save the assessment first."""
+        finding = Finding(
+            finding_id=f"finding_{uuid.uuid4().hex[:12]}", rule_id=rule_id, rule_version=ASSURANCE_POLICY_VERSION,
+            evidence_refs=[self.evidence[evidence].evidence_id] if evidence in self.evidence else [],
+            scope={**self.scope, **(scope or {})}, **self.ids, **text,
+        )
+        save_finding(self.sid, finding)
+        self.findings.append(finding.__dict__)
 
 
+def _check_split_policy(policy: dict, columns) -> None:
+    allowed = TOOL_ASSURANCE_PLAN["inputSchema"]["properties"]["spec"]["properties"]["split_policy"]["properties"]
+    unknown = sorted(set(policy) - set(allowed))
+    if unknown:
+        raise ValueError(f"Unknown split_policy fields: {unknown}")
+    strategies = allowed["strategy"]["enum"]
+    if policy.get("strategy", policy.get("mode")) not in strategies:
+        raise ValueError(f"split_policy.strategy must be one of {strategies}")
+    for key in ("time_column", "time_col", "group_column", "group_col", "split_col", "id_column"):
+        if key in policy and policy[key] not in columns:
+            raise ValueError(f"split_policy.{key} '{policy[key]}' is absent from the CSV")
+
+
+def _check_validation_plan(plan, split_policy, target: str, columns) -> None:
+    if not isinstance(plan, dict):
+        raise ValueError("validation_plan must be an object when supplied")
+    time_column = plan.get("time_column")
+    if not isinstance(time_column, str) or time_column not in columns:
+        raise ValueError(f"validation_plan.time_column '{time_column}' is absent from the CSV.")
+    if time_column == target:
+        raise ValueError("validation_plan.time_column cannot be the target.")
+    split_policy = split_policy if isinstance(split_policy, dict) else {}
+    strategy = split_policy.get("strategy", split_policy.get("mode"))
+    if strategy not in {"temporal", "predefined"}:
+        raise ValueError(
+            "time_series validation_plan requires a temporal or predefined chronological outer split."
+        )
+    if strategy == "predefined" and time_column == split_policy.get("split_col"):
+        raise ValueError(
+            "validation_plan.time_column cannot be the predefined split column because that column is "
+            "removed before training."
+        )
+
+
+def _session_csv(file: str, sid: str) -> tuple[Path, pd.DataFrame, dict]:
+    path = Path(file).expanduser().resolve()
+    df = load_csv(str(path))
+    session = require_session(sid)
+    if session.get("dataset_path") and Path(session["dataset_path"]).expanduser().resolve() != path:
+        raise Stop("CSV path does not match this session. Profile the intended dataset in a new session first.")
+    return path, df, session
+
+
+def _ids(assessments: list[dict]) -> list[str]:
+    return [item["assessment_id"] for item in assessments]
+
+
+@tool
 def run_assurance_plan(file: str, sid: str, spec: dict) -> dict:
     """Persist a user-defined experiment scope and plan without claiming checks ran."""
-    resolved_file = Path(file).expanduser().resolve()
-    df, error = load_csv(str(resolved_file))
-    if error:
-        return error
-    session = get_session(sid)
-    if not session:
-        return {"error": f"Session '{sid}' not found."}
-    if session.get("dataset_path") and Path(session["dataset_path"]).expanduser().resolve() != resolved_file:
-        return {"error": "CSV path does not match this session. Profile the intended dataset in a new session first."}
+    path, df, session = _session_csv(file, sid)
     target = spec.get("target_column") if isinstance(spec, dict) else None
     if not target or target not in df.columns:
-        return {"error": "ExperimentSpec target_column must name a column present in the CSV."}
+        raise Stop("ExperimentSpec target_column must name a column present in the CSV.")
     if session.get("target_col") and session["target_col"] != target:
-        return {"error": "ExperimentSpec target_column does not match the session target."}
+        raise Stop("ExperimentSpec target_column does not match the session target.")
     missing_features = sorted(set(spec.get("feature_availability", {})) - set(df.columns))
     if missing_features:
-        return {"error": f"ExperimentSpec features are absent from the CSV: {missing_features}"}
+        raise Stop(f"ExperimentSpec features are absent from the CSV: {missing_features}")
     try:
-        normalized = dict(spec)
-        normalized.update({"sid": sid, "dataset_fingerprint": file_sha256(resolved_file)})
-        experiment = ExperimentSpec.from_dict(normalized)
+        if spec.get("validation_plan") is not None:
+            _check_validation_plan(spec["validation_plan"], spec.get("split_policy"), target, df.columns)
+        experiment = ExperimentSpec.from_dict({
+            "experiment_id": f"exp_{uuid.uuid4().hex[:12]}", "version": 1, **spec,
+            "sid": sid, "dataset_fingerprint": file_sha256(path),
+        })
+        _check_split_policy(experiment.split_policy, df.columns)
         save_experiment_spec(experiment)
     except (TypeError, ValueError) as exc:
-        return {"error": f"Invalid experiment specification: {exc}"}
+        raise Stop(f"Invalid experiment specification: {exc}") from exc
 
-    policy_invalidations = invalidate_assessments(
-        sid, trigger="assurance_policy_updated",
-        reason=f"Assurance policy version changed to {ASSURANCE_POLICY_VERSION}.",
-        policy_version=ASSURANCE_POLICY_VERSION,
-    )
-
-    from datetime import datetime, timezone
-    checked_at = datetime.now(timezone.utc).isoformat()
-    assessment_id = f"assess_{uuid.uuid4().hex[:12]}"
+    retired = retire_old_policy(sid, ASSURANCE_POLICY_VERSION)
     unknown = [name for name, item in experiment.feature_availability.items() if item["state"] == "unknown"]
-    assessment = AssuranceAssessment(
-        assessment_id=assessment_id, experiment_id=experiment.experiment_id,
-        spec_version=experiment.version, sid=sid, mode="assurance",
-        status="blocked" if unknown else "planned",
-        data_fingerprint=experiment.dataset_fingerprint, policy_version=ASSURANCE_POLICY_VERSION,
-        created_at=checked_at,
-    )
-    save_assessment(assessment)
-    findings = []
+    assessment = _Assessment(experiment, "blocked" if unknown else "planned")
+    assessment.save()
     for feature in unknown:
-        finding = Finding(
-            finding_id=f"finding_{uuid.uuid4().hex[:12]}",
-            rule_id="FEATURE_AVAILABILITY_UNKNOWN", rule_version=ASSURANCE_POLICY_VERSION,
-            assessment_id=assessment_id, experiment_id=experiment.experiment_id,
-            spec_version=experiment.version, stage="framing", status="blocked",
-            severity="high", title=f"Availability of '{feature}' is unconfirmed",
+        assessment.add_finding(
+            "FEATURE_AVAILABILITY_UNKNOWN", stage="framing", status="blocked", severity="high",
+            title=f"Availability of '{feature}' is unconfirmed",
             observation="The experiment specification marks this feature's prediction-time availability as unknown.",
             why_it_matters="A feature unavailable at scoring time can invalidate the intended evaluation.",
             required_action="Confirm availability with the data owner or remove the feature from the specification.",
-            evidence_refs=[], scope={"feature": feature, "dataset_fingerprint": experiment.dataset_fingerprint},
+            scope={"feature": feature},
         )
-        save_finding(sid, finding)
-        findings.append(finding.__dict__)
-
-    providers = [
-        _health(provider, provider, list(capabilities), checked_at, _PROVIDER_API_CHECKS[provider])
-        for provider, capabilities in PROVIDER_CAPABILITIES.items()
-    ]
     return {
-        "sid": sid, "experiment_id": experiment.experiment_id,
-        "spec_version": experiment.version, "assessment_id": assessment_id,
-        "assessment_status": assessment.status,
+        "sid": sid, **assessment.ids, "assessment_status": assessment.record.status,
         "dataset_fingerprint": experiment.dataset_fingerprint,
-        "provider_health": providers,
+        "provider_health": [
+            _health(provider, list(capabilities), assessment.record.created_at)
+            for provider, capabilities in PROVIDER_CAPABILITIES.items()
+        ],
         "planned_capabilities": [
             {"capability": capability, "status": "not_assessed", "reason": "Plan creation does not execute checks."}
             for capability in ("data_contract", "leakage", "split_integrity", "evaluation", "provenance")
         ],
-        "findings": findings,
-        "invalidated_assessments": [item["assessment_id"] for item in policy_invalidations],
+        "findings": assessment.findings,
+        "invalidated_assessments": _ids(retired),
         "note": "Planning is not an assessment result. Provider availability does not mean a provider check was executed.",
     }
 
 
+SERIOUS = {"critical", "high", "blocker"}
+
+
+def _issue(kind: str, message: str, severity: str = "high", column: str | None = None) -> dict:
+    return {"type": kind, "message": message, "severity": severity, "column": column}
+
+
+def _tool_issues(items: list[dict]) -> list[dict]:
+    """Issues in the form the label, leakage and contamination tools report them."""
+    issues = []
+    for item in items:
+        kind = item.get("issue_type") or item["flag_type"]
+        issues.append(_issue(kind, item.get("reasoning", kind), item.get("severity", "medium"), item.get("column")))
+    return issues
+
+
+def _succeeded(result: dict) -> dict:
+    if "error" in result:
+        raise Stop(**result)
+    return result
+
+
+def _check_split_matches(policy: dict, manifest: dict) -> None:
+    """The saved split must be the one the specification describes."""
+    expected = policy.get("strategy", policy.get("mode"))
+    if not expected:
+        raise Stop("The assurance specification must declare split_policy.strategy before assessment.")
+    if manifest.get("strategy") != expected:
+        raise Stop(
+            "Saved split strategy does not match the assurance specification.",
+            expected_strategy=expected, actual_strategy=manifest.get("strategy"),
+        )
+    recorded_as = {"time_column": "time_col", "group_column": "group_col", "test_fraction": "test_size"}
+    for key, value in policy.items():
+        # id_column drives the contamination check; split manifests never record it.
+        if key in {"strategy", "mode", "id_column"}:
+            continue
+        actual = manifest.get("parameters", {}).get(recorded_as.get(key, key))
+        if actual != value:
+            raise Stop(
+                f"Saved split parameter '{key}' does not match the assurance specification.",
+                expected=value, actual=actual,
+            )
+
+
+def _row_accounting(manifest: dict, source_rows: int) -> tuple[dict, list[dict]]:
+    gap = int(manifest.get("parameters", {}).get("gap_rows", 0)) if manifest["strategy"] == "temporal" else 0
+    complete = int(manifest["train_rows"]) + int(manifest["test_rows"]) + gap == source_rows
+    result = {
+        "status": "pass" if complete else "failed", "source_rows": source_rows, "intentional_gap_rows": gap,
+        **{key: manifest[key] for key in ("source_sha256", "train_sha256", "test_sha256", "train_rows", "test_rows")},
+    }
+    return result, [] if complete else [_issue(
+        "split_row_accounting_mismatch",
+        "Saved train/test rows and declared temporal gap do not account for the source rows.",
+    )]
+
+
+def _availability_issues(confirmed: list[str], unknown: list[str], absent: list[str]) -> list[dict]:
+    issues = []
+    if not confirmed:
+        issues.append(_issue(
+            "no_confirmed_features", "The specification contains no features confirmed available at prediction time.",
+        ))
+    if unknown:
+        issues.append(_issue(
+            "unknown_feature_availability", f"Prediction-time availability is unconfirmed for: {', '.join(unknown)}.",
+        ))
+    if absent:
+        issues.append(_issue(
+            "confirmed_feature_absent", f"Confirmed features are absent from the saved split: {', '.join(absent)}.",
+        ))
+    return issues
+
+
+def _time_order(time_column: str, train: pd.DataFrame, test: pd.DataFrame) -> tuple[dict, list[dict]]:
+    """Whether every training time comes before every test time."""
+    result = {"status": "failed", "time_column": time_column, "requires_strict_order": True}
+    try:
+        train_times = _ordered_time_values(train[time_column], time_column)
+        test_times = _ordered_time_values(test[time_column], time_column)
+        latest, earliest = train_times.max(), test_times.min()
+        result.update(
+            status="pass" if latest < earliest else "failed",
+            train_latest=str(latest), test_earliest=str(earliest),
+            train_unique_periods=int(train_times.nunique()), test_unique_periods=int(test_times.nunique()),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        result["reason"] = f"{type(exc).__name__}: {exc}"
+    return result, [] if result["status"] == "pass" else [_issue(
+        "temporal_outer_split_invalid",
+        "The saved outer split is not a valid strict chronological evaluation "
+        "for the declared time_series validation plan.",
+    )]
+
+
+def _decision_check(sid: str) -> tuple[dict, list[dict]]:
+    blockers = get_workflow_blockers(sid)
+    return {"status": "blocked" if blockers else "pass", "blocking_decisions": blockers}, [_issue(
+        "unresolved_blocking_decisions", "Blocking domain decisions remain unresolved or were answered unsafely.",
+    )] if blockers else []
+
+
+def _runtime_check() -> tuple[dict, list[dict]]:
+    identity = assessment_runtime_identity()
+    missing = missing_required_distributions(identity)
+    return {
+        "status": "not_assessed" if missing else "verified", "identity": identity,
+        "missing_required_distributions": missing,
+    }, [_issue(
+        "assessment_runtime_unavailable", "Could not record versions for all required assessment libraries.",
+    )] if missing else []
+
+
+def _add_pandera_finding(assessment: _Assessment, result: dict) -> None:
+    """Say whether the optional provider ran; its mismatches are already reported as issues."""
+    if result["finding_status"] == "not_assessed":
+        rule_id, text = "PANDERA_DATA_CONTRACT_NOT_ASSESSED", {
+            "title": "Pandera structural validation was not assessed",
+            "observation": result.get("detail") or result.get("error") or f"Provider status: {result['status']}",
+            "why_it_matters": "The optional provider contributes structural-schema evidence only; its absence is not a passing check.",
+            "required_action": "Review the provider status. Native Stratum contract checks were run separately.",
+        }
+    elif result["finding_status"] == "pass":
+        rule_id, text = "PANDERA_DATA_CONTRACT_VALID", {
+            "title": "Pandera structural contract matched",
+            "observation": "Required features and observed dtypes in the split were accepted by the Pandera schema.",
+            "why_it_matters": "Structural compatibility reduces the risk of accidental schema mismatch between partitions.",
+            "required_action": "No structural action is indicated by this check; domain meaning and validity remain separate.",
+        }
+    else:
+        return
+    assessment.add_finding(
+        rule_id, stage="data_contract", status=result["finding_status"], severity="info",
+        evidence="pandera_data_contract", **text,
+    )
+
+
+def _missing_labels_reply(experiment: ExperimentSpec, split_id: str, label_result: dict, count: int, reason: str) -> dict:
+    """Unlabeled rows end the assessment early: no later check means anything."""
+    assessment = _Assessment(experiment, "failed", split_id)
+    assessment.add_evidence("label_quality", label_result)
+    assessment.save()
+    assessment.add_finding(
+        "DATASET_NULL_LABELS", stage="label_quality", status="blocked", severity="high",
+        title="Target contains missing labels", observation=reason,
+        why_it_matters="Supervised training and evaluation require known outcomes for the rows being assessed.",
+        required_action="Resolve or exclude unlabeled rows according to the data collection and labeling process; do not impute outcomes without domain justification.",
+        evidence="label_quality", scope={"missing_label_count": count},
+    )
+    return {
+        "sid": experiment.sid, **assessment.ids, "assessment_status": "failed",
+        "failure_type": "dataset_fault", "dataset_fingerprint": experiment.dataset_fingerprint,
+        "split_id": split_id, "checks": {"label_quality": label_result},
+        "checks_not_run": ["provenance", "data_contract", "leakage", "split_contamination", "domain_decisions"],
+        "findings": assessment.findings, "evidence": [item.__dict__ for item in assessment.evidence.values()],
+    }
+
+
+@tool
 def run_assurance_assess(
     file: str, sid: str, split_id: str, experiment_id: str | None = None,
 ) -> dict:
     """Execute dataset/split preflight checks and authorize only a matching split."""
-    from .tool_contamination import run_contamination
-    from .tool_label_quality import run_label_quality
-    from .tool_leakage_deep import run_leakage_deep
-    from .tool_train import _load_saved_split
-
-    source = Path(file).expanduser().resolve()
-    df, error = load_csv(str(source))
-    if error:
-        return error
-    session = get_session(sid)
-    if not session:
-        return {"error": f"Session '{sid}' not found."}
-    if session.get("dataset_path") and Path(session["dataset_path"]).expanduser().resolve() != source:
-        return {"error": "CSV path does not match this session."}
-    specs = get_experiment_specs(sid)
-    if not specs:
-        return {"error": "No assurance plan exists for this session."}
-    experiment_ids = {item["experiment_id"] for item in specs}
-    if experiment_id is None:
-        if len(experiment_ids) != 1:
-            return {"error": "Pass experiment_id because this session has multiple assurance experiments."}
-        experiment_id = next(iter(experiment_ids))
-    matching_specs = [item for item in specs if item["experiment_id"] == experiment_id]
-    if not matching_specs:
-        return {"error": f"Experiment '{experiment_id}' was not found in this session."}
-    spec = max(matching_specs, key=lambda item: item["version"])
-    target = spec["target_column"]
-    actual_fingerprint = file_sha256(source)
-    if actual_fingerprint != spec["dataset_fingerprint"]:
-        invalidated = invalidate_assessments(
-            sid, trigger="source_fingerprint_changed",
-            reason="The source file no longer matches the fingerprint bound to the experiment specification.",
-            changed_data_fingerprint=actual_fingerprint,
-        )
-        return {
-            "error": "Dataset changed after the assurance plan was created; create a new plan.",
-            "invalidated_assessments": [item["assessment_id"] for item in invalidated],
-        }
-    policy_invalidations = invalidate_assessments(
-        sid, trigger="assurance_policy_updated",
-        reason=f"Assurance policy version changed to {ASSURANCE_POLICY_VERSION}.",
-        policy_version=ASSURANCE_POLICY_VERSION,
-    )
-    if target not in df.columns:
-        return {"error": f"Target column '{target}' is absent from the dataset."}
-
-    split_integrity_error = _saved_split_integrity_error(sid, split_id, actual_fingerprint)
-    if split_integrity_error:
-        invalidated = invalidate_assessments(
-            sid, trigger="split_artifact_changed", reason=split_integrity_error,
-            experiment_id=experiment_id, split_id=split_id,
-        )
-        return {
-            "error": split_integrity_error,
-            "invalidated_assessments": list(dict.fromkeys(
-                [item["assessment_id"] for item in policy_invalidations]
-                + [item["assessment_id"] for item in invalidated]
+    source, df, _ = _session_csv(file, sid)
+    experiment = ExperimentSpec.from_dict(current_spec(sid, experiment_id))
+    target, policy = experiment.target_column, experiment.split_policy
+    fingerprint = file_sha256(source)
+    if fingerprint != experiment.dataset_fingerprint:
+        raise Stop(
+            "Dataset changed after the assurance plan was created; create a new plan.",
+            invalidated_assessments=_ids(invalidate_assessments(
+                sid, trigger="source_fingerprint_changed",
+                reason="The source file no longer matches the fingerprint bound to the experiment specification.",
+                changed_data_fingerprint=fingerprint,
             )),
-        }
-
-    label_result = run_label_quality(str(source), target)
-    if "error" in label_result:
-        return label_result
-    missing_labels = [item for item in label_result["issues"] if item["issue_type"] == "null_labels"]
-    if missing_labels:
-        assessment_id = f"assess_{uuid.uuid4().hex[:12]}"
-        created_at = datetime.now(timezone.utc).isoformat()
-        assessment = AssuranceAssessment(
-            assessment_id=assessment_id, experiment_id=experiment_id,
-            spec_version=spec["version"], sid=sid, mode="assurance", status="failed",
-            data_fingerprint=actual_fingerprint,
-            policy_version=ASSURANCE_POLICY_VERSION, created_at=created_at,
-            split_id=split_id,
         )
-        save_assessment(assessment)
-        evidence = _save_check_evidence(
-            sid, assessment_id, experiment_id, spec["version"], split_id,
-            "label_quality", label_result,
-        )
-        save_evidence_ref(sid, evidence)
-        item = missing_labels[0]
-        finding = Finding(
-            finding_id=f"finding_{uuid.uuid4().hex[:12]}", rule_id="DATASET_NULL_LABELS",
-            rule_version=ASSURANCE_POLICY_VERSION,
-            assessment_id=assessment_id, experiment_id=experiment_id,
-            spec_version=spec["version"], stage="label_quality", status="blocked", severity="high",
-            title="Target contains missing labels", observation=item.get("reasoning", "Some target labels are missing."),
-            why_it_matters="Supervised training and evaluation require known outcomes for the rows being assessed.",
-            required_action="Resolve or exclude unlabeled rows according to the data collection and labeling process; do not impute outcomes without domain justification.",
-            evidence_refs=[evidence.evidence_id],
-            scope={"dataset_fingerprint": actual_fingerprint, "missing_label_count": item["count"]},
-        )
-        save_finding(sid, finding)
-        return {
-            "sid": sid, "experiment_id": experiment_id, "spec_version": spec["version"],
-            "assessment_id": assessment_id, "assessment_status": "failed",
-            "failure_type": "dataset_fault", "dataset_fingerprint": actual_fingerprint,
-            "split_id": split_id, "checks": {"label_quality": label_result},
-            "checks_not_run": ["provenance", "data_contract", "leakage", "split_contamination", "domain_decisions"],
-            "findings": [finding.__dict__], "evidence": [evidence.__dict__],
-            "invalidated_assessments": [item["assessment_id"] for item in policy_invalidations],
-        }
+    retired = _ids(retire_old_policy(sid, ASSURANCE_POLICY_VERSION))
+    problem = split_problem(_find_split_manifest(sid, split_id), fingerprint)
+    if problem:
+        invalidated = _ids(invalidate_assessments(
+            sid, trigger="split_artifact_changed", reason=problem,
+            experiment_id=experiment.experiment_id, split_id=split_id,
+        ))
+        raise Stop(problem, invalidated_assessments=list(dict.fromkeys(retired + invalidated)))
 
-    train, test, manifest, error = _load_saved_split(str(source), target, sid, split_id)
-    if error:
-        return error
-    policy = spec["split_policy"]
-    expected_strategy = policy.get("strategy", policy.get("mode"))
-    if not expected_strategy:
-        return {"error": "The assurance specification must declare split_policy.strategy before assessment."}
-    if manifest.get("strategy") != expected_strategy:
-        return {
-            "error": "Saved split strategy does not match the assurance specification.",
-            "expected_strategy": expected_strategy,
-            "actual_strategy": manifest.get("strategy"),
-        }
-    parameter_aliases = {
-        "time_column": "time_col", "group_column": "group_col",
-        "test_fraction": "test_size",
-    }
-    for key, expected_value in policy.items():
-        if key in {"strategy", "mode"}:
-            continue
-        manifest_key = parameter_aliases.get(key, key)
-        actual_value = manifest.get("parameters", {}).get(manifest_key)
-        if actual_value != expected_value:
-            return {
-                "error": f"Saved split parameter '{key}' does not match the assurance specification.",
-                "expected": expected_value, "actual": actual_value,
-            }
-    intentional_gap = (
-        int(manifest.get("parameters", {}).get("gap_rows", 0))
-        if manifest.get("strategy") == "temporal" else 0
-    )
-    accounted_rows = int(manifest["train_rows"]) + int(manifest["test_rows"]) + intentional_gap
-    provenance_result = {
-        "status": "pass" if accounted_rows == len(df) else "failed",
-        "source_sha256": manifest["source_sha256"],
-        "train_sha256": manifest["train_sha256"],
-        "test_sha256": manifest["test_sha256"],
-        "source_rows": len(df), "train_rows": manifest["train_rows"],
-        "test_rows": manifest["test_rows"], "intentional_gap_rows": intentional_gap,
-    }
-
-    confirmed = [name for name, state in spec["feature_availability"].items() if state["state"] == "confirmed"]
-    unknown = [name for name, state in spec["feature_availability"].items() if state["state"] == "unknown"]
-    rejected = [name for name, state in spec["feature_availability"].items() if state["state"] == "rejected"]
-    issues: list[dict] = []
-    if provenance_result["status"] != "pass":
-        issues.append({
-            "check": "provenance", "severity": "high", "type": "split_row_accounting_mismatch",
-            "message": "Saved train/test rows and declared temporal gap do not account for the source rows.",
-            "details": provenance_result,
-        })
-    if not confirmed:
-        issues.append({
-            "check": "feature_availability", "severity": "high", "type": "no_confirmed_features",
-            "message": "The specification contains no features confirmed available at prediction time.",
-        })
-    if unknown:
-        issues.append({
-            "check": "feature_availability", "severity": "high", "type": "unknown_feature_availability",
-            "message": "Prediction-time availability is unconfirmed for listed features.", "features": unknown,
-        })
-    absent_confirmed = [name for name in confirmed if name not in train.columns or name not in test.columns]
-    if absent_confirmed:
-        issues.append({
-            "check": "feature_availability", "severity": "high", "type": "confirmed_feature_absent",
-            "message": "Confirmed features are absent from the saved split.", "features": absent_confirmed,
-        })
-    selected_train = train[[name for name in confirmed if name in train.columns] + [target]]
-    selected_test = test[[name for name in confirmed if name in test.columns] + [target]]
-
-    contract = build_data_contract(selected_train, target=target)
-    contract_result = compare_to_contract(contract, selected_test, target=target, prediction_data=False)
-    pandera_started_at = datetime.now(timezone.utc).isoformat()
-    pandera_result = PanderaDataContractProvider().validate(contract, selected_test)
-    pandera_completed_at = datetime.now(timezone.utc).isoformat()
-    checks = {
-        "provenance": provenance_result,
-        "data_contract": contract_result,
-        "pandera_data_contract": pandera_result,
-    }
-    for item in contract_result["issues"]:
-        issues.append({
-            "check": "data_contract", "severity": "high" if item["severity"] == "blocker" else "medium",
-            "type": item["issue_type"], "message": item["message"], "column": item.get("column"),
-            "details": item,
-        })
-    for item in pandera_result.get("issues", []):
-        issues.append({
-            "check": "pandera_data_contract", "severity": "medium",
-            "type": "pandera_schema_mismatch",
-            "message": (
-                f"Pandera found {item['failure_count']} structural mismatch(es) "
-                f"for {item['column']} ({item['check']})."
-            ),
-            "column": item.get("column"), "details": item,
-        })
-
-    checks["label_quality"] = label_result
+    label_result = _succeeded(run_label_quality(str(source), target))
     for item in label_result["issues"]:
-        issues.append({
-            "check": "label_quality", "severity": item.get("severity", "medium"),
-            "type": item["issue_type"], "message": item.get("reasoning", item["issue_type"]),
-            "details": item,
-        })
+        if item["issue_type"] == "null_labels":
+            reply = _missing_labels_reply(experiment, split_id, label_result, item["count"], item["reasoning"])
+            return {**reply, "invalidated_assessments": retired}
 
-    split_policy = spec["split_policy"]
-    time_col = split_policy.get("time_column", split_policy.get("time_col"))
-    leakage_result = run_leakage_deep(
-        str(source), target, time_col=time_col, sid=sid,
-        features=confirmed, confirmed_features=confirmed,
-    )
-    if "error" in leakage_result:
-        return leakage_result
-    checks["leakage"] = leakage_result
-    for item in leakage_result["flags"]:
-        issues.append({
-            "check": "leakage", "severity": item.get("severity", "medium"),
-            "type": item["flag_type"], "message": item.get("reasoning", item["flag_type"]),
-            "column": item.get("column"), "details": item,
-        })
+    train, test, manifest = _load_saved_split(str(source), target, sid, split_id)
+    _check_split_matches(policy, manifest)
+    features = {state: [] for state in ("confirmed", "unknown", "rejected")}
+    for name, item in experiment.feature_availability.items():
+        features[item["state"]].append(name)
+    confirmed = features["confirmed"]
+    # A split is only saved when both parts have the same features.
+    present = [name for name in confirmed if name in train.columns]
 
-    contamination = run_contamination(
-        manifest["train_path"], manifest["test_path"], target=target,
-        id_col=split_policy.get("id_column"), time_col=time_col,
-    )
-    if "error" in contamination:
-        return contamination
-    checks["split_contamination"] = contamination
-    for item in contamination["flags"]:
-        issues.append({
-            "check": "split_contamination", "severity": item["severity"],
-            "type": item["flag_type"], "message": item.get("reasoning", item["flag_type"]),
-            "column": item.get("column"), "details": item,
-        })
+    checks: dict[str, dict] = {}
+    issues: list[dict] = []
 
-    blockers = get_workflow_blockers(sid)
-    if blockers:
-        checks["domain_decisions"] = {"status": "blocked", "blocking_decisions": blockers}
-        issues.append({
-            "check": "domain_decisions", "severity": "high", "type": "unresolved_blocking_decisions",
-            "message": "Blocking domain decisions remain unresolved or were answered unsafely.",
-            "details": blockers,
-        })
-    else:
-        checks["domain_decisions"] = {"status": "pass", "blocking_decisions": []}
+    def report(check: str, result: dict | None, found: list[dict]) -> None:
+        if result is not None:
+            checks[check] = result
+        issues.extend({"check": check, **item} for item in found)
 
-    assessment_runtime = assessment_runtime_identity()
-    missing_runtime_packages = missing_required_distributions(assessment_runtime)
-    checks["assessment_runtime"] = {
-        "status": "not_assessed" if missing_runtime_packages else "verified",
-        "identity": assessment_runtime,
-        "missing_required_distributions": missing_runtime_packages,
-    }
-    if missing_runtime_packages:
-        issues.append({
-            "check": "assessment_runtime", "severity": "high",
-            "type": "assessment_runtime_unavailable",
-            "message": "Could not record versions for all required assessment libraries.",
-            "details": {"missing_distributions": missing_runtime_packages},
-        })
+    report("provenance", *_row_accounting(manifest, len(df)))
+    report("feature_availability", None, _availability_issues(
+        confirmed, features["unknown"], [name for name in confirmed if name not in present]
+    ))
+    if experiment.validation_plan is not None:
+        report("temporal_validation_protocol", *_time_order(experiment.validation_plan["time_column"], train, test))
 
-    assessment_id = f"assess_{uuid.uuid4().hex[:12]}"
-    created_at = datetime.now(timezone.utc).isoformat()
-    blocked = any(item["severity"] in {"critical", "high", "blocker"} for item in issues)
-    assessment = AssuranceAssessment(
-        assessment_id=assessment_id, experiment_id=experiment_id,
-        spec_version=spec["version"], sid=sid, mode="assurance",
-        status="running",
-        data_fingerprint=actual_fingerprint, policy_version=ASSURANCE_POLICY_VERSION,
-        created_at=created_at, split_id=split_id,
-    )
-
-    evidence_ids = {}
-    evidence_by_name = {}
-    evidence_records = []
-    for name, result in checks.items():
-        evidence = _save_check_evidence(
-            sid, assessment_id, experiment_id, spec["version"], split_id, name, result,
+    contract = build_data_contract(train[[*present, target]], target=target)
+    scored = test[[*present, target]]
+    contract_result = compare_to_contract(contract, scored, target=target, prediction_data=False)
+    report("data_contract", contract_result, [
+        _issue(item["issue_type"], item["message"], "high" if item["severity"] == "blocker" else "medium", item.get("column"))
+        for item in contract_result["issues"]
+    ])
+    pandera_started = _now()
+    pandera_result = PanderaDataContractProvider().validate(contract, scored)
+    pandera_completed = _now()
+    report("pandera_data_contract", pandera_result, [
+        _issue(
+            "pandera_schema_mismatch",
+            f"Pandera found {item['failure_count']} structural mismatch(es) for {item['column']} ({item['check']}).",
+            "medium", item.get("column"),
         )
-        save_evidence_ref(sid, evidence)
-        evidence_ids[name] = evidence.evidence_id
-        evidence_by_name[name] = evidence
-        evidence_records.append(evidence.__dict__)
-    save_assessment(assessment)
+        for item in pandera_result.get("issues", [])
+    ])
+    report("label_quality", label_result, _tool_issues(label_result["issues"]))
+    time_col = policy.get("time_column", policy.get("time_col"))
+    leakage = _succeeded(run_leakage_deep(
+        str(source), target, time_col=time_col, sid=sid, features=confirmed, confirmed_features=confirmed,
+    ))
+    report("leakage", leakage, _tool_issues(leakage["flags"]))
+    contamination = _succeeded(run_contamination(
+        manifest["train_path"], manifest["test_path"], target=target,
+        id_col=policy.get("id_column"), time_col=time_col,
+    ))
+    report("split_contamination", contamination, _tool_issues(contamination["flags"]))
+    report("domain_decisions", *_decision_check(sid))  # After the leakage check, which can raise new decisions.
+    report("assessment_runtime", *_runtime_check())
 
-    config_digest = hashlib.sha256(
-        json.dumps(contract, sort_keys=True, separators=(",", ":"), default=str).encode()
-    ).hexdigest()
-    provider_execution = ProviderExecution(
-        execution_id=f"provider_{uuid.uuid4().hex[:12]}",
-        assessment_id=assessment_id, experiment_id=experiment_id,
-        spec_version=spec["version"], provider="pandera",
+    # Saved as "running" so an interrupted assessment can never approve training.
+    assessment = _Assessment(experiment, "running", split_id)
+    for name, result in checks.items():
+        assessment.add_evidence(name, result)
+    assessment.save()
+    execution = ProviderExecution(
+        execution_id=f"provider_{uuid.uuid4().hex[:12]}", **assessment.ids, provider="pandera",
         provider_version=pandera_result.get("provider_version"), capability="data_contract",
-        status=pandera_result["status"], config_digest=config_digest,
-        started_at=pandera_started_at, completed_at=pandera_completed_at,
-        external_execution_id=None,
-        artifact_uri=evidence_by_name["pandera_data_contract"].uri,
+        status=pandera_result["status"],
+        config_digest=hashlib.sha256(
+            json.dumps(contract, sort_keys=True, separators=(",", ":"), default=str).encode()
+        ).hexdigest(),
+        started_at=pandera_started, completed_at=pandera_completed, external_execution_id=None,
+        artifact_uri=assessment.evidence["pandera_data_contract"].uri,
         error=(pandera_result.get("error") or pandera_result.get("detail"))
         if pandera_result["status"] in {"failed", "misconfigured"} else None,
         scope={
-            "data_fingerprint": actual_fingerprint,
-            "split_id": split_id,
-            "assessment_runtime": assessment_runtime,
+            "data_fingerprint": fingerprint, "split_id": split_id,
+            "assessment_runtime": checks["assessment_runtime"]["identity"],
         },
     )
-    save_provider_execution(sid, provider_execution)
-
-    findings = []
+    save_provider_execution(sid, execution)
     for item in issues:
         level = item["severity"]
-        status = "blocked" if level in {"critical", "high", "blocker"} else "warning"
-        finding = Finding(
-            finding_id=f"finding_{uuid.uuid4().hex[:12]}",
-            rule_id=item["type"].upper(), rule_version=ASSURANCE_POLICY_VERSION,
-            assessment_id=assessment_id, experiment_id=experiment_id,
-            spec_version=spec["version"], stage=item["check"], status=status,
-            severity=level if level in {"critical", "high", "medium", "low", "info"} else "high",
+        assessment.add_finding(
+            item["type"].upper(), stage=item["check"], status="blocked" if level in SERIOUS else "warning",
+            severity="high" if level == "blocker" else level,
             title=item["type"].replace("_", " ").capitalize(), observation=item["message"],
             why_it_matters="This finding may affect whether the specified evaluation answers the intended question.",
             required_action="Review the evidence and resolve the underlying data or experiment-scope issue.",
-            evidence_refs=[evidence_ids[item["check"]]] if item["check"] in evidence_ids else [],
-            scope={"split_id": split_id, "dataset_fingerprint": actual_fingerprint,
-                   **({"column": item["column"]} if item.get("column") else {})},
+            evidence=item["check"], scope={"column": item["column"]} if item["column"] else None,
         )
-        save_finding(sid, finding)
-        findings.append(finding.__dict__)
-    if pandera_result["finding_status"] == "not_assessed":
-        finding = Finding(
-            finding_id=f"finding_{uuid.uuid4().hex[:12]}",
-            rule_id="PANDERA_DATA_CONTRACT_NOT_ASSESSED",
-            rule_version=ASSURANCE_POLICY_VERSION,
-            assessment_id=assessment_id, experiment_id=experiment_id,
-            spec_version=spec["version"], stage="data_contract", status="not_assessed",
-            severity="info", title="Pandera structural validation was not assessed",
-            observation=(pandera_result.get("detail") or pandera_result.get("error")
-                         or f"Provider status: {pandera_result['status']}"),
-            why_it_matters="The optional provider contributes structural-schema evidence only; its absence is not a passing check.",
-            required_action="Review the provider status. Native Stratum contract checks were run separately.",
-            evidence_refs=[evidence_ids["pandera_data_contract"]],
-            scope={"split_id": split_id, "dataset_fingerprint": actual_fingerprint},
-        )
-        save_finding(sid, finding)
-        findings.append(finding.__dict__)
-    elif pandera_result["finding_status"] == "pass":
-        finding = Finding(
-            finding_id=f"finding_{uuid.uuid4().hex[:12]}",
-            rule_id="PANDERA_DATA_CONTRACT_VALID", rule_version=ASSURANCE_POLICY_VERSION,
-            assessment_id=assessment_id, experiment_id=experiment_id,
-            spec_version=spec["version"], stage="data_contract", status="pass",
-            severity="info", title="Pandera structural contract matched",
-            observation="Required features and observed dtypes in the split were accepted by the Pandera schema.",
-            why_it_matters="Structural compatibility reduces the risk of accidental schema mismatch between partitions.",
-            required_action="No structural action is indicated by this check; domain meaning and validity remain separate.",
-            evidence_refs=[evidence_ids["pandera_data_contract"]],
-            scope={"split_id": split_id, "dataset_fingerprint": actual_fingerprint},
-        )
-        save_finding(sid, finding)
-        findings.append(finding.__dict__)
-    final_status = "blocked" if blocked else "ready_for_training"
-    finalize_assessment(sid, assessment_id, final_status)
+    _add_pandera_finding(assessment, pandera_result)
+    status = "blocked" if any(item["severity"] in SERIOUS for item in issues) else "ready_for_training"
+    finalize_assessment(sid, assessment.record.assessment_id, status)
 
     return {
-        "sid": sid, "experiment_id": experiment_id, "spec_version": spec["version"],
-        "assessment_id": assessment_id, "assessment_status": final_status,
-        "dataset_fingerprint": actual_fingerprint, "split_id": split_id,
-        "checks": checks, "findings": findings,
-        "evidence": evidence_records,
-        "provider_executions": [provider_execution.__dict__],
-        "invalidated_assessments": [item["assessment_id"] for item in policy_invalidations],
-        "excluded_features": rejected,
-        "training_features": [name for name in confirmed if name in train.columns],
+        "sid": sid, **assessment.ids, "assessment_status": status,
+        "dataset_fingerprint": fingerprint, "split_id": split_id,
+        "checks": checks, "findings": assessment.findings,
+        "evidence": [item.__dict__ for item in assessment.evidence.values()],
+        "provider_executions": [execution.__dict__],
+        "invalidated_assessments": retired,
+        "excluded_features": features["rejected"],
+        "training_features": present,
         "note": "This is a pre-training assessment; model evaluation is produced by stratum_train after authorization.",
     }

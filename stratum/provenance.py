@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .columns import as_text
 from .data.splitter import file_sha256, frame_fingerprint
 
 
@@ -35,7 +36,7 @@ METRIC_DEFINITIONS = {
 
 def environment_snapshot(model_name: str | None = None) -> dict:
     distributions = {
-        "mlproj": "mlproj",
+        "stratum_ml": "stratum-ml",
         "numpy": "numpy",
         "pandas": "pandas",
         "scipy": "scipy",
@@ -52,7 +53,7 @@ def environment_snapshot(model_name: str | None = None) -> dict:
 
     selected_estimator = None
     if model_name:
-        from MLProj.registry import get_model_spec
+        from .ml.registry import get_model_spec
 
         try:
             spec = get_model_spec(model_name)
@@ -121,7 +122,7 @@ def build_drift_reference(df: pd.DataFrame, feature_names: list[str]) -> dict:
                 "count": int(len(series)),
             }
         else:
-            values = series.dropna().astype(str)
+            values = as_text(series.dropna())
             counts = values.value_counts()
             top = counts.head(49)
             reference[str(name)] = {
@@ -133,6 +134,16 @@ def build_drift_reference(df: pd.DataFrame, feature_names: list[str]) -> dict:
                 "other_key": "__stratum_other__",
             }
     return reference
+
+
+def compact_provenance(provenance: dict) -> dict:
+    """Provenance for tool responses, without the per-column detail kept in the run record."""
+    dataset = provenance.get("dataset")
+    if not isinstance(dataset, dict):
+        return provenance
+    return {**provenance, "dataset": {
+        key: value for key, value in dataset.items() if key not in {"columns", "drift_reference"}
+    }}
 
 
 def verify_run_artifact(run: dict) -> dict:

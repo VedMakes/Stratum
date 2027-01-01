@@ -9,6 +9,7 @@ import pytest
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score
 
 from stratum.mcp_server import dispatch_tool
+from stratum.assurance import ExperimentSpec
 from stratum.session import get_assurance_records, get_experiment_specs, get_run
 from stratum.tools.tool_profile import run_profile
 
@@ -122,12 +123,106 @@ def test_assurance_plan_rejects_wrong_session_dataset_and_absent_feature(tmp_pat
     }))
     assert "features are absent" in missing_feature["error"]
     unsupported_metric = _spec()
-    unsupported_metric["primary_metric"] = "average_precision"
+    unsupported_metric["primary_metric"] = "not_a_scorer"
     unsupported = asyncio.run(dispatch_tool("stratum_assurance_plan", {
         "file": str(first), "sid": profile["sid"], "spec": unsupported_metric,
     }))
-    assert "model API does not support" in unsupported["error"]
+    assert "Unknown primary_metric" in unsupported["error"]
     assert get_experiment_specs(profile["sid"]) == []
+
+
+def test_assurance_spec_accepts_dynamic_scorer_and_checks_its_direction():
+    spec = _spec()
+    spec["sid"] = "session_dynamic_metric"
+    spec["dataset_fingerprint"] = "sha256:dynamic-metric"
+    spec["primary_metric"] = "f1_macro"
+    assert ExperimentSpec.from_dict(spec).primary_metric == "f1_macro"
+
+    spec["metric_direction"] = "minimize"
+    with pytest.raises(ValueError, match="must be maximize"):
+        ExperimentSpec.from_dict(spec)
+
+
+def test_assurance_plan_rejects_absent_validation_time_column(tmp_path):
+    source = tmp_path / "without_time.csv"
+    pd.DataFrame({"feature": [1, 2, 3, 4], "target": [0, 1, 0, 1]}).to_csv(source, index=False)
+    profile = run_profile(str(source), target="target")
+    spec = _spec()
+    spec["validation_plan"] = {
+        "strategy": "time_series", "time_column": "missing_time",
+        "n_splits": 2, "rationale": "Explicitly requested temporal validation",
+    }
+
+    result = asyncio.run(dispatch_tool("stratum_assurance_plan", {
+        "file": str(source), "sid": profile["sid"], "spec": spec,
+    }))
+
+    assert "validation_plan.time_column 'missing_time' is absent" in result["error"]
+    assert get_experiment_specs(profile["sid"]) == []
+
+
+def test_assurance_plan_rejects_time_validation_with_group_outer_split(tmp_path):
+    source = tmp_path / "group_time.csv"
+    pd.DataFrame({
+        "feature": range(8), "snapshot_time": pd.date_range("2025-01-01", periods=8),
+        "entity": ["a", "b"] * 4, "target": [0, 1] * 4,
+    }).to_csv(source, index=False)
+    profile = run_profile(str(source), target="target")
+    spec = _spec()
+    spec["feature_availability"] = {"feature": {"state": "confirmed"}}
+    spec["split_policy"] = {"strategy": "group", "group_col": "entity"}
+    spec["validation_plan"] = {
+        "strategy": "time_series", "time_column": "snapshot_time",
+        "n_splits": 2, "rationale": "Ordered validation",
+    }
+
+    result = asyncio.run(dispatch_tool("stratum_assurance_plan", {
+        "file": str(source), "sid": profile["sid"], "spec": spec,
+    }))
+
+    assert "requires a temporal or predefined chronological outer split" in result["error"]
+    assert get_experiment_specs(profile["sid"]) == []
+
+
+def test_assurance_blocks_nonchronological_predefined_outer_split(tmp_path):
+    source = tmp_path / "interleaved_time.csv"
+    frame = pd.DataFrame({
+        "feature": np.arange(80),
+        "snapshot_time": pd.date_range("2025-01-01", periods=80),
+        "partition": np.where(np.arange(80) % 2 == 0, "train", "test"),
+        "target": np.tile([0, 1], 40),
+    }).sample(frac=1, random_state=19)
+    frame.to_csv(source, index=False)
+    profile = run_profile(str(source), target="target")
+    spec = _spec()
+    spec["feature_availability"] = {"feature": {"state": "confirmed"}}
+    spec["split_policy"] = {
+        "strategy": "predefined", "split_col": "partition",
+        "train_value": "train", "test_value": "test",
+    }
+    spec["validation_plan"] = {
+        "strategy": "time_series", "time_column": "snapshot_time",
+        "n_splits": 3, "rationale": "Evaluate future observations",
+    }
+    planned = asyncio.run(dispatch_tool("stratum_assurance_plan", {
+        "file": str(source), "sid": profile["sid"], "spec": spec,
+    }))
+    split = asyncio.run(dispatch_tool("stratum_split", {
+        "file": str(source), "target": "target", "mode": "predefined",
+        "split_col": "partition", "sid": profile["sid"],
+    }))
+
+    assessed = asyncio.run(dispatch_tool("stratum_assurance_assess", {
+        "file": str(source), "sid": profile["sid"], "split_id": split["split_id"],
+    }))
+
+    assert planned["assessment_status"] == "planned"
+    assert assessed["assessment_status"] == "blocked"
+    assert assessed["checks"]["temporal_validation_protocol"]["status"] == "failed"
+    assert any(
+        finding["rule_id"] == "TEMPORAL_OUTER_SPLIT_INVALID"
+        for finding in assessed["findings"]
+    )
 
 
 def test_provider_health_reports_unsupported_api_without_claiming_capabilities(monkeypatch):
@@ -140,10 +235,8 @@ def test_provider_health_reports_unsupported_api_without_claiming_capabilities(m
     def unavailable_api():
         raise ImportError("API missing")
 
-    result = assurance_tool._health(
-        "example-provider", "example-distribution", ["example-capability"],
-        "2026-01-01T00:00:00+00:00", unavailable_api,
-    )
+    monkeypatch.setitem(assurance_tool._PROVIDER_API_CHECKS, "example-provider", unavailable_api)
+    result = assurance_tool._health("example-provider", ["example-capability"], "2026-01-01T00:00:00+00:00")
 
     assert result["installed"] is True
     assert result["status"] == "unsupported"
@@ -159,6 +252,7 @@ def test_training_cannot_bypass_unfinished_assurance_plan(tmp_path, monkeypatch)
     profile = run_profile(str(source), target="target")
     plan_spec = _spec()
     plan_spec["feature_availability"] = {"feature": {"state": "confirmed"}}
+    plan_spec["split_policy"] = {"strategy": "stratified"}
     planned = asyncio.run(dispatch_tool("stratum_assurance_plan", {
         "file": str(source), "sid": profile["sid"], "spec": plan_spec,
     }))
@@ -297,7 +391,7 @@ def test_approved_assessment_trains_only_confirmed_features(tmp_path, monkeypatc
         def predict_proba(self, frame):
             return np.tile([0.6, 0.4], (len(frame), 1))
 
-        def evaluate(self, frame, target):
+        def evaluate(self, frame, target, positive_label=None):
             predictions = self.predict(frame)
             return {
                 "accuracy": float(accuracy_score(target, predictions)),
@@ -733,3 +827,46 @@ def test_modified_saved_split_stales_assessment_for_that_split(tmp_path, partiti
     assert assessed["assessment_id"] in result["invalidated_assessments"]
     assert stale["status"] == "stale"
     assert records["invalidations"][-1]["trigger"] == "split_artifact_changed"
+
+
+@pytest.mark.parametrize("policy, message", [
+    ({"strategy": "temporal", "time_column": "nope"}, "time_column 'nope' is absent"),
+    ({"strategy": "group", "group_col": "nope"}, "group_col 'nope' is absent"),
+    ({"strategy": "stratified", "sed": 1}, "Unknown split_policy fields"),
+    ({"strategy": "shuffled"}, "strategy must be one of"),
+    ({}, "strategy must be one of"),
+])
+def test_assurance_plan_rejects_bad_split_policy_before_saving(binary_csv, policy, message):
+    sid = run_profile(str(binary_csv), target="target")["sid"]
+    spec = {**_spec(), "feature_availability": {"age": {"state": "confirmed"}}, "split_policy": policy}
+
+    result = asyncio.run(dispatch_tool("stratum_assurance_plan", {
+        "file": str(binary_csv), "sid": sid, "spec": spec,
+    }))
+
+    assert message in result["error"]
+    assert get_experiment_specs(sid) == []
+
+
+def test_assurance_plan_generates_identity_and_id_column_passes_assessment(binary_csv):
+    sid = run_profile(str(binary_csv), target="target")["sid"]
+    spec = {
+        **_spec(), "feature_availability": {"age": {"state": "confirmed"}},
+        "split_policy": {"strategy": "stratified", "id_column": "customer_id"},
+    }
+    del spec["experiment_id"], spec["version"]
+
+    planned = asyncio.run(dispatch_tool("stratum_assurance_plan", {
+        "file": str(binary_csv), "sid": sid, "spec": spec,
+    }))
+    split = asyncio.run(dispatch_tool("stratum_split", {
+        "file": str(binary_csv), "target": "target", "mode": "stratified", "sid": sid,
+    }))
+    assessed = asyncio.run(dispatch_tool("stratum_assurance_assess", {
+        "file": str(binary_csv), "sid": sid, "split_id": split["split_id"],
+    }))
+
+    assert planned["experiment_id"].startswith("exp_")
+    assert planned["spec_version"] == 1
+    assert "error" not in assessed
+    assert assessed["assessment_status"] == "ready_for_training"

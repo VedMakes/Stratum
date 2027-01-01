@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from ..common import json_safe
 from ..session import log_event, save_artifact
-from .tool_status import run_status
+from .tool_status import session_status
 
 
 def _model_artifacts(status: dict, kind: str, model_id: str) -> list[dict]:
@@ -36,7 +36,7 @@ def _recommendation(
 
 
 def run_recommend(sid: str | None = None, file: str | None = None) -> dict:
-    status = run_status(sid=sid, file=file)
+    status = session_status(sid=sid, file=file)
     if "error" in status:
         return status
 
@@ -52,6 +52,18 @@ def run_recommend(sid: str | None = None, file: str | None = None) -> dict:
             "Waiting for domain input delays experiments but avoids silently assuming target or feature semantics.",
             "A user answer that exactly matches a declared safe answer clears the relevant gate; unknown or unsafe answers do not.",
             [{"source": "decision", "id": item["decision_id"], "type": item["decision_type"]} for item in blockers],
+            requires_user_choice=True,
+        ))
+    elif not model_id and status.get("runs"):
+        recommendations.append(_recommendation(
+            "choose_evaluation_scope",
+            "Choose an evaluation scope before selecting a model",
+            "stratum_status",
+            "Saved runs exist, but their evaluation scopes or selected scores do not support a session-wide winner.",
+            "Scores from different datasets, targets, partitions, or objectives cannot establish a predictive winner.",
+            "Choose a verified comparison group matching the intended use, or collect the missing evaluation evidence.",
+            [{"source": "session", "id": status["sid"], "field": "comparison_groups",
+              "value": status.get("comparison_groups", [])}],
             requires_user_choice=True,
         ))
     elif not model_id:

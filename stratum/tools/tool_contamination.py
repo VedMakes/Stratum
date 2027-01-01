@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import pandas as pd
 
-from ..common import json_safe, load_csv
+from ..columns import as_text, parse_times
+from ..common import json_safe, load_csv, tool
 
 
 def _hash_rows(df: pd.DataFrame, columns: list[str]) -> set[int]:
     if not columns:
         return set()
-    return set(pd.util.hash_pandas_object(df[columns].astype(str), index=False).astype("uint64").tolist())
+    return set(pd.util.hash_pandas_object(df[columns].apply(as_text), index=False).astype("uint64").tolist())
 
 
+@tool
 def run_contamination(
     train_file: str,
     test_file: str,
@@ -18,12 +20,8 @@ def run_contamination(
     id_col: str | None = None,
     time_col: str | None = None,
 ) -> dict:
-    train, error = load_csv(train_file)
-    if error:
-        return error
-    test, error = load_csv(test_file)
-    if error:
-        return error
+    train = load_csv(train_file, like=test_file)
+    test = load_csv(test_file, like=train_file)
 
     common = [col for col in train.columns if col in test.columns]
     feature_cols = [col for col in common if col != target]
@@ -46,7 +44,7 @@ def run_contamination(
         })
 
     if id_col and id_col in train.columns and id_col in test.columns:
-        overlap = sorted(set(train[id_col].dropna().astype(str)) & set(test[id_col].dropna().astype(str)))
+        overlap = sorted(set(as_text(train[id_col].dropna())) & set(as_text(test[id_col].dropna())))
         if overlap:
             flags.append({
                 "flag_type": "id_overlap",
@@ -57,8 +55,9 @@ def run_contamination(
             })
 
     if time_col and time_col in train.columns and time_col in test.columns:
-        train_time = pd.to_datetime(train[time_col], errors="coerce")
-        test_time = pd.to_datetime(test[time_col], errors="coerce")
+        # Read both files' dates together so they get the same day/month order.
+        times = parse_times(pd.concat([train[time_col], test[time_col]], ignore_index=True))
+        train_time, test_time = times[:len(train)], times[len(train):]
         if train_time.notna().any() and test_time.notna().any() and test_time.min() < train_time.max():
             flags.append({
                 "flag_type": "temporal_overlap",
@@ -70,8 +69,8 @@ def run_contamination(
             })
 
     if target and target in train.columns and target in test.columns:
-        train_dist = train[target].astype(str).value_counts(normalize=True, dropna=False)
-        test_dist = test[target].astype(str).value_counts(normalize=True, dropna=False)
+        train_dist = as_text(train[target]).value_counts(normalize=True)
+        test_dist = as_text(test[target]).value_counts(normalize=True)
         classes = sorted(set(train_dist.index) | set(test_dist.index))
         max_delta = max(
             abs(float(train_dist.get(cls, 0)) - float(test_dist.get(cls, 0)))

@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .common import json_safe, stratum_home
+from .common import Stop, json_safe, stratum_home
 from .assurance import (
     AssuranceAssessment, AssuranceInvalidation, CandidateFreeze, EvaluationUse,
     EvidenceRef, ExperimentSpec, Finding, ProviderExecution, ProviderHealth,
@@ -101,6 +101,11 @@ CREATE TABLE IF NOT EXISTS evaluation_uses (
     purpose TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL,
     created_at TEXT NOT NULL
 );"""
+CREATE_DAY_FIRST = """
+CREATE TABLE IF NOT EXISTS day_first (
+    file TEXT NOT NULL, column_name TEXT NOT NULL, PRIMARY KEY (file, column_name)
+);"""
+
 CREATE_CANDIDATE_FREEZES = """
 CREATE TABLE IF NOT EXISTS candidate_freezes (
     model_id TEXT PRIMARY KEY, freeze_id TEXT NOT NULL UNIQUE, sid TEXT NOT NULL,
@@ -182,13 +187,26 @@ def _connect(db_path: str | Path | None = None) -> sqlite3.Connection:
     return conn
 
 
+# Raise this whenever _initialize gains a table or column.
+SCHEMA_VERSION = 2
+
+
 def _initialize(conn: sqlite3.Connection) -> None:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        conn.close()
+        raise RuntimeError(
+            f"The Stratum database uses schema version {version}, newer than this release supports "
+            f"({SCHEMA_VERSION}). Upgrade Stratum, or set STRATUM_HOME to a different folder."
+        )
+    if version == SCHEMA_VERSION:
+        return
     for statement in (
         CREATE_SESSIONS, CREATE_FLAGS, CREATE_RUNS, CREATE_ARTIFACTS,
         CREATE_DECISIONS, CREATE_JOURNAL, CREATE_EXPERIMENT_SPECS,
         CREATE_ASSESSMENTS, CREATE_INVALIDATIONS, CREATE_EVIDENCE, CREATE_FINDINGS,
         CREATE_PROVIDER_EXECUTIONS, CREATE_PROVIDER_HEALTH,
-        CREATE_EVALUATION_USES, CREATE_CANDIDATE_FREEZES,
+        CREATE_EVALUATION_USES, CREATE_CANDIDATE_FREEZES, CREATE_DAY_FIRST,
     ):
         conn.execute(statement)
     existing = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
@@ -198,6 +216,7 @@ def _initialize(conn: sqlite3.Connection) -> None:
     decision_columns = {row[1] for row in conn.execute("PRAGMA table_info(decisions)")}
     if "safe_answers" not in decision_columns:
         conn.execute("ALTER TABLE decisions ADD COLUMN safe_answers TEXT DEFAULT '[]'")
+    conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     conn.commit()
 
 
@@ -284,6 +303,14 @@ def invalidate_assessments(
         )
 
 
+def retire_old_policy(sid: str, policy_version: str) -> list[dict]:
+    """Supersede assessments made under an earlier assurance policy."""
+    return invalidate_assessments(
+        sid, trigger="assurance_policy_updated",
+        reason=f"Assurance policy version changed to {policy_version}.", policy_version=policy_version,
+    )
+
+
 def save_experiment_spec(spec: ExperimentSpec, db_path: str | Path | None = None) -> None:
     payload = _record_payload(spec, ExperimentSpec)
     with _connect(db_path) as conn:
@@ -308,6 +335,21 @@ def save_experiment_spec(spec: ExperimentSpec, db_path: str | Path | None = None
                 experiment_id=spec.experiment_id,
                 older_than_spec_version=spec.version,
             )
+
+
+def current_spec(sid: str, experiment_id: str | None = None) -> dict:
+    """The latest version of an experiment; the ID may be left out when the session has only one."""
+    specs = get_experiment_specs(sid)
+    if not specs:
+        raise Stop("No assurance plan exists for this session.")
+    known = {item["experiment_id"] for item in specs}
+    if experiment_id is None:
+        if len(known) != 1:
+            raise Stop("Pass experiment_id because this session has multiple assurance experiments.")
+        experiment_id = next(iter(known))
+    if experiment_id not in known:
+        raise Stop(f"Experiment '{experiment_id}' was not found in this session.")
+    return max((item for item in specs if item["experiment_id"] == experiment_id), key=lambda item: item["version"])
 
 
 def get_experiment_specs(sid: str, db_path: str | Path | None = None) -> list[dict]:
@@ -545,9 +587,29 @@ def get_assurance_records(sid: str, db_path: str | Path | None = None) -> dict:
     return result
 
 
+def set_day_first(file: str, columns: list[str]) -> None:
+    path = str(Path(file).expanduser().resolve())
+    with _connect() as conn:
+        conn.execute("DELETE FROM day_first WHERE file=?", (path,))
+        conn.executemany("INSERT INTO day_first VALUES (?, ?)", [(path, name) for name in dict.fromkeys(columns)])
+
+
+def get_day_first(*files: str | None) -> list[str]:
+    """Date columns the user called day first in any of these files."""
+    paths = [str(Path(file).expanduser().resolve()) for file in files if file]
+    if not _db_path().exists():
+        return []
+    with _connect() as conn:
+        rows = conn.execute(
+            f"SELECT DISTINCT column_name FROM day_first WHERE file IN ({','.join('?' * len(paths))}) ORDER BY 1", paths
+        )
+        return [row[0] for row in rows]
+
+
 def create_session(
     dataset_path: str, target_col: str, goal: str = "", db_path: str | Path | None = None
 ) -> str:
+    dataset_path = str(Path(dataset_path).expanduser().resolve()) if dataset_path else ""
     sid = uuid.uuid4().hex[:12]
     with _connect(db_path) as conn:
         conn.execute(
@@ -580,20 +642,94 @@ def get_session_by_file(file: str, db_path: str | Path | None = None) -> dict | 
     path = str(Path(file).expanduser().resolve())
     with _connect(db_path) as conn:
         row = conn.execute(
-            "SELECT * FROM sessions WHERE dataset_path = ? ORDER BY created_at DESC LIMIT 1",
+            "SELECT * FROM sessions WHERE dataset_path = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (path,),
         ).fetchone()
     return dict(row) if row else None
 
 
+def find_reusable_session(
+    file: str, target: str | None = None, db_path: str | Path | None = None
+) -> dict | None:
+    """Latest session for this file whose target is unset or compatible with the requested one."""
+    path = str(Path(file).expanduser().resolve())
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            """SELECT * FROM sessions WHERE dataset_path = ?
+               AND (? = '' OR COALESCE(target_col, '') IN ('', ?))
+               ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+            (path, target or "", target or ""),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_sessions(limit: int = 20, db_path: str | Path | None = None) -> list[dict]:
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """SELECT s.*, (SELECT COUNT(*) FROM runs r WHERE r.sid = s.sid) AS run_count
+               FROM sessions s ORDER BY s.created_at DESC, s.rowid DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def latest_session_id(db_path: str | Path | None = None) -> str | None:
+    """The session trained in most recently, or the newest one when nothing has been trained."""
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT sid FROM runs ORDER BY created_at DESC, rowid DESC LIMIT 1").fetchone()
+    if row:
+        return row["sid"]
+    newest = list_sessions(1, db_path)
+    return newest[0]["sid"] if newest else None
+
+
+def require_session(sid: str) -> dict:
+    session = get_session(sid)
+    if session is None:
+        raise Stop(f"Session '{sid}' not found.")
+    return session
+
+
 def ensure_session(
     sid: str | None, dataset_path: str = "", target_col: str = "", goal: str = ""
-) -> tuple[str | None, dict | None]:
+) -> str:
     if sid:
-        if get_session(sid) is None:
-            return None, {"error": f"Session '{sid}' not found. Omit sid to create a new session."}
-        return sid, None
-    return create_session(dataset_path, target_col, goal), None
+        session = get_session(sid)
+        if session is None:
+            raise Stop(f"Session '{sid}' not found. Omit sid to create a new session.")
+        if target_col and session.get("target_col") and target_col != session["target_col"]:
+            raise Stop(
+                "Session target does not match the requested target.", error_code="session_binding_mismatch"
+            )
+        if dataset_path:
+            requested = str(Path(dataset_path).expanduser().resolve())
+            original = session.get("dataset_path")
+            original = str(Path(original).expanduser().resolve()) if original else ""
+            if requested != original:
+                from .data.splitter import file_sha256
+
+                matching = [
+                    artifact for artifact in get_artifacts(sid, kind="engineered_csv")
+                    if str(Path(artifact["path"]).expanduser().resolve()) == requested
+                    and (artifact.get("metadata") or {}).get("sha256")
+                ]
+                try:
+                    verified = bool(matching) and any(
+                        artifact["metadata"]["sha256"] == file_sha256(requested)
+                        for artifact in matching
+                    )
+                except OSError:
+                    verified = False
+                if not verified:
+                    raise Stop(
+                        "Dataset does not match this session or a verified engineered artifact. Create a new session for unrelated data.",
+                        error_code="session_binding_mismatch",
+                    )
+        if target_col and not session.get("target_col"):
+            with _connect() as conn:
+                conn.execute("UPDATE sessions SET target_col=? WHERE sid=?", (target_col, sid))
+        return sid
+    return create_session(dataset_path, target_col, goal)
 
 
 def save_flag(sid: str, flag: dict, db_path: str | Path | None = None) -> str:
@@ -660,8 +796,10 @@ def save_run(
     metrics: dict,
     *,
     metadata: dict | None = None,
+    artifacts: list[dict] | None = None,
     db_path: str | Path | None = None,
 ) -> None:
+    """Save a run and its artifact records in one transaction."""
     metadata = metadata or {}
     payload = {
         "model_id": model_id,
@@ -699,6 +837,8 @@ def save_run(
             f"INSERT OR REPLACE INTO runs ({', '.join(payload)}) VALUES ({', '.join('?' for _ in payload)})",
             values,
         )
+        for artifact in artifacts or []:
+            _insert_artifact(conn, sid, model_id=model_id, **artifact)
 
 
 def _decode_run(row: sqlite3.Row | None) -> dict | None:
@@ -732,6 +872,19 @@ def get_session_runs(sid: str, db_path: str | Path | None = None) -> list[dict]:
     return [_decode_run(row) for row in rows]
 
 
+def _insert_artifact(
+    conn: sqlite3.Connection, sid: str, kind: str, path: str,
+    model_id: str | None = None, metadata: dict | None = None,
+) -> str:
+    artifact_id = f"artifact_{uuid.uuid4().hex[:10]}"
+    artifact_metadata = {"artifact_schema_version": 1, **(metadata or {})}
+    conn.execute(
+        "INSERT INTO artifacts VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (artifact_id, sid, model_id, kind, path, json.dumps(json_safe(artifact_metadata)), _now()),
+    )
+    return artifact_id
+
+
 def save_artifact(
     sid: str,
     kind: str,
@@ -740,15 +893,8 @@ def save_artifact(
     metadata: dict | None = None,
     db_path: str | Path | None = None,
 ) -> str:
-    artifact_id = f"artifact_{uuid.uuid4().hex[:10]}"
-    artifact_metadata = dict(metadata or {})
-    artifact_metadata.setdefault("artifact_schema_version", 1)
     with _connect(db_path) as conn:
-        conn.execute(
-            "INSERT INTO artifacts VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (artifact_id, sid, model_id, kind, path, json.dumps(json_safe(artifact_metadata)), _now()),
-        )
-    return artifact_id
+        return _insert_artifact(conn, sid, kind, path, model_id, metadata)
 
 
 def get_artifacts(
@@ -768,6 +914,13 @@ def get_artifacts(
         item["metadata"] = json.loads(item["metadata"] or "{}")
         result.append(item)
     return result
+
+
+def get_artifacts_by_kind(kind: str, db_path: str | Path | None = None) -> list[dict]:
+    """Artifacts of one kind across every session."""
+    with _connect(db_path) as conn:
+        rows = conn.execute("SELECT * FROM artifacts WHERE kind = ?", (kind,)).fetchall()
+    return [dict(row) for row in rows]
 
 
 def log_event(

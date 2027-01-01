@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ..common import load_csv
+from ..common import load_csv, tool
 from ..engineer import evaluate_formula
+from ..data.splitter import file_sha256
 from ..explainer import call_llm
 from ..privacy import redact_context, safe_flag_context, sanitise_for_api
 from ..session import ensure_session, get_resolved_flags, get_session_runs, save_artifact
@@ -13,15 +14,12 @@ from ..session import ensure_session, get_resolved_flags, get_session_runs, save
 SYSTEM = """You are a tabular feature engineering expert. Return only a JSON array of 3-5 objects with keys name, formula, reasoning, leakage_risk. Formulas may use column names as variables, arithmetic, and np.log1p, np.sqrt, np.abs, np.maximum, np.minimum, or np.clip. Never derive a feature from the target. Reject high leakage risk."""
 
 
+@tool
 def run_engineer(
     file: str, target: str, goal: str, sid: str | None = None, apply: bool = False
 ) -> dict:
-    df, error = load_csv(file, target)
-    if error:
-        return error
-    sid, error = ensure_session(sid, file, target, goal)
-    if error:
-        return error
+    df = load_csv(file, target)
+    sid = ensure_session(sid, file, target, goal)
     safe = sanitise_for_api(df, target)
     runs = get_session_runs(sid)
     prior = runs[-1] if runs else None
@@ -62,7 +60,7 @@ def run_engineer(
                 "leakage_risk": str(proposal.get("leakage_risk", "low")),
                 "code": f"df[{name!r}] = {formula}",
             })
-        except (KeyError, SyntaxError, TypeError, ValueError):
+        except (AttributeError, KeyError, SyntaxError, TypeError, ValueError):
             continue
     output = None
     if apply and valid:
@@ -72,12 +70,18 @@ def run_engineer(
             engineered[item["name"]] = evaluate_formula(features, item["formula"])
             features[item["name"]] = engineered[item["name"]]
         source = Path(file).expanduser().resolve()
-        output = source.with_name(f"{source.stem}_engineered.csv")
+        output, number = source.with_name(f"{source.stem}_engineered.csv"), 2
+        while output.exists():  # Never replace a file: it may be the user's own.
+            output, number = source.with_name(f"{source.stem}_engineered_{number}.csv"), number + 1
         engineered.to_csv(output, index=False)
         save_artifact(
             sid,
             "engineered_csv",
             str(output),
-            metadata={"source": str(source), "features": [item["name"] for item in valid]},
+            metadata={
+                "source": str(source), "source_sha256": file_sha256(source),
+                "sha256": file_sha256(output),
+                "features": [item["name"] for item in valid],
+            },
         )
     return {"sid": sid, "features": valid, "engineered_path": str(output) if output else None}

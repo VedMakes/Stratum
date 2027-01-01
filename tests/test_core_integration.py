@@ -1,8 +1,9 @@
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.metrics import balanced_accuracy_score, f1_score
 
-from MLProj import train
+from stratum.ml import train
 
 
 def test_core_pipeline_owns_imputation_encoding_and_scaling():
@@ -32,7 +33,7 @@ def test_core_pipeline_owns_imputation_encoding_and_scaling():
 
 
 def test_core_policy_rejects_unsupported_model_task():
-    from MLProj.policy import resolve_training_policy
+    from stratum.ml.policy import resolve_training_policy
 
     try:
         resolve_training_policy(pd.Series([1.0, 2.1, 3.4]), 3, task="regression", model="logreg")
@@ -43,7 +44,7 @@ def test_core_policy_rejects_unsupported_model_task():
 
 
 def test_logistic_regression_search_does_not_tune_console_verbosity():
-    from MLProj.statistical.logreg import LogRegModel
+    from stratum.ml.statistical.logreg import LogRegModel
 
     model = LogRegModel(mode="Classifier")
 
@@ -60,11 +61,54 @@ def test_balanced_accuracy_is_used_by_core_cross_validation():
         "classification", "logistic_regression", X.iloc[order], y.iloc[order],
         tune=True, n_trials=1, timeout=30, crossval=True,
         metric="balanced_accuracy",
+        search_space={"C": {"type": "float", "low": 0.1, "high": 1.0}},
     )
 
     assert result.model._score_spec.name == "balanced_accuracy"
-    assert result.model._score_spec.cv_scorer == "balanced_accuracy"
+    assert result.model._score_spec.metric is balanced_accuracy_score
     assert np.isfinite(result.study.best_value)
+    assert 0.1 <= result.best_params["C"] <= 1.0
+    assert result.metadata["search_space_source"] == "custom"
+
+
+def test_installed_scorer_name_is_used_for_tuning_and_scoring():
+    X = pd.DataFrame({"signal": np.arange(80), "noise": np.random.default_rng(4).normal(size=80)})
+    y = pd.Series([0] * 60 + [1] * 20)
+    result = train(
+        "classification", "logistic_regression", X, y,
+        tune=True, n_trials=1, timeout=30, crossval=True, metric="f1_macro",
+    )
+
+    assert result.model._score_spec.name == "f1_macro"
+    assert result.model._score_spec.direction == "maximize"
+    assert np.isfinite(result.study.best_value)
+    assert result.score(X, y) == pytest.approx(
+        f1_score(y, result.predict(X), average="macro")
+    )
+
+
+@pytest.mark.parametrize(
+    ("metric", "direction", "message"),
+    [
+        ("not_a_scorer", None, "Unknown metric/scorer"),
+        ("f1_macro", "minimize", "requires direction='maximize'"),
+    ],
+)
+def test_invalid_or_contradictory_scorer_fails_explicitly(metric, direction, message):
+    from stratum.ml.statistical.logreg import LogRegModel
+
+    model = LogRegModel(mode="Classifier")
+    with pytest.raises(ValueError, match=message):
+        model.set_loss_function(metric, direction=direction)
+
+
+def test_task_incompatible_scorer_fails_when_metric_is_evaluated():
+    X = pd.DataFrame({"signal": np.arange(24, dtype=float)})
+    y = pd.Series(np.linspace(0.0, 1.0, 24))
+    result = train("regression", "random_forest", X, y, metric="f1_macro")
+
+    with pytest.raises(ValueError, match="continuous"):
+        result.score(X, y)
 
 
 def test_catboost_uses_core_encoder_for_categorical_data():
@@ -88,7 +132,7 @@ def test_catboost_uses_core_encoder_for_categorical_data():
 
 def test_train_routes_custom_cv_splitter_and_groups(monkeypatch):
     from sklearn.model_selection import GroupKFold
-    import MLProj.api as api
+    import stratum.ml.api as api
 
     class Wrapper:
         def __init__(self):
@@ -130,10 +174,43 @@ def test_train_routes_custom_cv_splitter_and_groups(monkeypatch):
     assert result.metadata["crossval"] is True
 
 
+def test_cuda_custom_cross_validation_honors_supplied_splitter(monkeypatch):
+    import sys
+    import types
+
+    from stratum.ml.statistical.logreg import LogRegModel
+
+    monkeypatch.setitem(sys.modules, "cupy", types.ModuleType("cupy"))
+    X = pd.DataFrame({"ordered": np.arange(8)})
+    y = pd.Series(np.arange(8))
+    seen = []
+
+    class Splitter:
+        def split(self, X, y, groups=None):
+            yield np.array([0, 1, 2]), np.array([3, 4])
+            yield np.array([0, 1, 2, 3, 4]), np.array([5, 6, 7])
+
+    class Estimator:
+        def fit(self, X, y):
+            return self
+
+    model = LogRegModel(mode="Classifier")
+    monkeypatch.setattr(model, "_build_model", lambda params, use_cuda=False: Estimator())
+    monkeypatch.setattr(
+        model, "_score_estimator",
+        lambda estimator, X_valid, y_valid: seen.append(X_valid["ordered"].tolist()) or len(X_valid),
+    )
+
+    score = model._custom_cross_val_score(X, y, {}, Splitter())
+
+    assert seen == [[3, 4], [5, 6, 7]]
+    assert score == 2.5
+
+
 def test_model_cv_passes_group_labels_to_sklearn(monkeypatch):
     from sklearn.model_selection import GroupKFold
-    import MLProj.base_model as base_model
-    from MLProj.statistical.logreg import LogRegModel
+    import stratum.ml.base_model as base_model
+    from stratum.ml.statistical.logreg import LogRegModel
 
     groups = np.repeat(np.arange(4), 3)
     splitter = GroupKFold(n_splits=4)
@@ -161,7 +238,7 @@ def test_smote_resamples_only_each_cv_training_fold(monkeypatch):
     from sklearn.base import BaseEstimator
     from sklearn.model_selection import StratifiedKFold
     import imblearn.over_sampling
-    from MLProj.statistical.logreg import LogRegModel
+    from stratum.ml.statistical.logreg import LogRegModel
 
     observed_rows = []
 

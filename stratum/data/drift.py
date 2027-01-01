@@ -5,9 +5,10 @@ import pandas as pd
 from pathlib import Path
 from scipy.stats import chi2_contingency, ks_2samp
 
-from ..common import json_safe, load_csv
+from ..columns import as_text
+from ..common import Stop, json_safe, load_csv, tool
 from ..provenance import category_fingerprint
-from ..session import ensure_session, save_artifact
+from ..session import ensure_session, get_session, save_artifact
 
 
 def compute_psi(expected: np.ndarray, actual: np.ndarray, buckets: int = 10) -> float:
@@ -36,21 +37,17 @@ def _categorical_psi(expected: pd.Series, actual: pd.Series) -> float:
     return float(np.sum((act - exp) * np.log(act / exp)))
 
 
-def _cramers_v_from_table(table: np.ndarray) -> float:
-    chi2, _, _, _ = chi2_contingency(table)
-    n = table.sum()
-    r, k = table.shape
-    if n == 0 or min(r, k) <= 1:
-        return 0.0
-    return float(np.sqrt(chi2 / (n * (min(r, k) - 1))))
+def chi2_effect(table: np.ndarray, correction: bool = True) -> tuple[float, float, float]:
+    """Chi-square statistic, p-value and Cramer's V of a table with at least two rows and columns."""
+    chi2, p_value = chi2_contingency(table, correction=correction)[:2]
+    return float(chi2), float(p_value), float(np.sqrt(chi2 / (np.sum(table) * (min(table.shape) - 1))))
 
 
-def _validate_thresholds(psi_mild: float, psi_significant: float, psi_high: float, p_value: float) -> str | None:
+def _validate_thresholds(psi_mild: float, psi_significant: float, psi_high: float, p_value: float) -> None:
     if not 0 < psi_mild < psi_significant < psi_high:
-        return "PSI thresholds must satisfy 0 < mild < significant < high."
+        raise Stop("PSI thresholds must satisfy 0 < mild < significant < high.")
     if not 0 < p_value < 1:
-        return "p_value_threshold must be between 0 and 1."
-    return None
+        raise Stop("p_value_threshold must be between 0 and 1.")
 
 
 def _finalize_drift(
@@ -134,11 +131,8 @@ def _metric_from_counts(expected: list[int], actual: list[int]) -> tuple[float, 
     psi = float(np.sum((act_pct - exp_pct) * np.log(act_pct / exp_pct)))
     if len(expected_array) < 2 or np.any(expected_array == 0):
         return psi, None, None
-    table = np.vstack([expected_array, actual_array])
-    chi2, p_value, _, _ = chi2_contingency(table)
-    n = table.sum()
-    cramers_v = float(np.sqrt(chi2 / n)) if n else 0.0
-    return psi, float(p_value), cramers_v
+    _, p_value, cramers_v = chi2_effect(np.vstack([expected_array, actual_array]))
+    return psi, p_value, cramers_v
 
 
 def _profile_column_drift(name: str, profile: dict, series: pd.Series) -> tuple[dict, list[str]]:
@@ -159,7 +153,7 @@ def _profile_column_drift(name: str, profile: dict, series: pd.Series) -> tuple[
         psi, p_value, effect = _metric_from_counts(expected_counts, current_counts)
         test_name = "quantile_binned_chi2"
     else:
-        values = series.dropna().astype(str)
+        values = as_text(series.dropna())
         expected_map = profile.get("category_counts", {})
         other_key = profile.get("other_key", "__stratum_other__")
         current_map: dict[str, int] = {}
@@ -193,6 +187,14 @@ def _profile_column_drift(name: str, profile: dict, series: pd.Series) -> tuple[
     }, warnings)
 
 
+def _missing_column(name: str) -> dict:
+    return {
+        "name": name, "dtype": None, "test": "schema", "statistic": None,
+        "p_value": 0.0, "cramers_v": None, "psi": 1.0, "missing_feature": True,
+    }
+
+
+@tool
 def run_drift_profile(
     reference_profile: dict,
     current: str,
@@ -203,15 +205,12 @@ def run_drift_profile(
     psi_significant_threshold: float = .2,
     psi_high_threshold: float = .5,
     p_value_threshold: float = .05,
+    like: str | None = None,
 ) -> dict:
-    error = _validate_thresholds(
+    _validate_thresholds(
         psi_mild_threshold, psi_significant_threshold, psi_high_threshold, p_value_threshold
     )
-    if error:
-        return {"error": error}
-    cur, error = load_csv(current)
-    if error:
-        return error
+    cur = load_csv(current, like=like)
     columns = []
     warnings = []
     reference_rows = int(reference_profile.get("rows", 0))
@@ -223,10 +222,7 @@ def run_drift_profile(
     profiles = reference_profile.get("features", {})
     for name, profile in profiles.items():
         if name not in cur:
-            columns.append({
-                "name": name, "dtype": None, "test": "schema", "statistic": None,
-                "p_value": 0.0, "cramers_v": None, "psi": 1.0, "missing_feature": True,
-            })
+            columns.append(_missing_column(name))
             continue
         result, feature_warnings = _profile_column_drift(name, profile, cur[name])
         columns.append(result)
@@ -256,6 +252,7 @@ def run_drift_profile(
     return json_safe(result)
 
 
+@tool
 def run_drift(
     reference: str,
     current: str,
@@ -266,22 +263,15 @@ def run_drift(
     psi_high_threshold: float = .5,
     p_value_threshold: float = .05,
 ) -> dict:
-    error = _validate_thresholds(
+    _validate_thresholds(
         psi_mild_threshold, psi_significant_threshold, psi_high_threshold, p_value_threshold
     )
-    if error:
-        return {"error": error}
-    ref, error = load_csv(reference)
-    if error:
-        return error
-    cur, error = load_csv(current)
-    if error:
-        return error
-    sid, error = ensure_session(sid, reference, target or "")
-    if error:
-        return error
-    columns = [col for col in ref.columns if col in cur.columns and col != target]
-    if not columns:
+    ref = load_csv(reference, like=current)
+    cur = load_csv(current, like=reference)
+    sid = ensure_session(sid, reference, target or "")
+    target = target or get_session(sid)["target_col"]
+    columns = [col for col in ref.columns if col != target]
+    if not any(col in cur.columns for col in columns):
         return {"error": "Reference and current CSVs have no comparable feature columns"}
     warnings = []
     size_ratio = min(len(ref), len(cur)) / max(len(ref), len(cur))
@@ -292,6 +282,9 @@ def run_drift(
         )
     results = []
     for col in columns:
+        if col not in cur.columns:
+            results.append(_missing_column(str(col)))
+            continue
         numeric = pd.api.types.is_numeric_dtype(ref[col]) and pd.api.types.is_numeric_dtype(cur[col])
         cramers_v = None
         if numeric:
@@ -303,7 +296,7 @@ def run_drift(
                 statistic, p_value, psi = float(test.statistic), float(test.pvalue), compute_psi(a, b)
             test_name = "ks"
         else:
-            a, b = ref[col].fillna("<null>").astype(str), cur[col].fillna("<null>").astype(str)
+            a, b = as_text(ref[col]), as_text(cur[col])
             categories = sorted(set(a) | set(b))
             psi = _categorical_psi(a, b)
             if len(categories) < 2:
@@ -314,9 +307,7 @@ def run_drift(
                     a.value_counts().reindex(categories, fill_value=0),
                     b.value_counts().reindex(categories, fill_value=0),
                 ])
-                statistic, p_value = chi2_contingency(table)[:2]
-                statistic, p_value = float(statistic), float(p_value)
-                cramers_v = _cramers_v_from_table(table)
+                statistic, p_value, cramers_v = chi2_effect(table)
             test_name = "chi2"
         results.append({
             "name": str(col), "dtype": str(ref[col].dtype), "test": test_name,

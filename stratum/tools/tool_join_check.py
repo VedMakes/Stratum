@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pandas as pd
-
-from ..common import json_safe, load_csv
+from ..columns import is_number, name_words
+from ..common import json_safe, load_csv, tool
 from ..data.splitter import file_sha256, rowset_fingerprint
-from ..session import get_session, save_artifact
+from ..session import require_session, save_artifact
 
 
+@tool
 def run_join_check(
     left_file: str,
     right_file: str,
@@ -24,26 +24,23 @@ def run_join_check(
         return {"error": "output_file and sid must be supplied together to bind the join check."}
     left_path = Path(left_file).expanduser().resolve()
     right_path = Path(right_file).expanduser().resolve()
-    left, error = load_csv(str(left_path))
-    if error:
-        return error
-    right, error = load_csv(str(right_path))
-    if error:
-        return error
+    left = load_csv(str(left_path))
+    right = load_csv(str(right_path))
     if key not in left.columns or key not in right.columns:
         return {"error": f"Key '{key}' must exist in both CSVs."}
+    if len(left) and len(right) and is_number(left[key]) != is_number(right[key]):
+        return {"error": (
+            f"Key '{key}' holds numbers in one file and text in the other, so no rows can match. "
+            "Look for stray text in the number column, or write the key the same way in both files."
+        )}
 
     output_path = None
     if output_file:
         output_path = Path(output_file).expanduser().resolve()
-        session = get_session(sid)
-        if session is None:
-            return {"error": f"Session '{sid}' not found."}
+        session = require_session(sid)
         if Path(session["dataset_path"]).expanduser().resolve() != output_path:
             return {"error": "output_file must be the dataset path recorded for this session."}
-        output, error = load_csv(str(output_path))
-        if error:
-            return error
+        output = load_csv(str(output_path))
     else:
         output = None
 
@@ -86,7 +83,7 @@ def run_join_check(
 
     unmatched_left = int((~left[key].isin(right[key])).sum())
     unmatched_right = int((~right[key].isin(left[key])).sum())
-    if unmatched_left and how in {"left", "outer"}:
+    if unmatched_left:
         issues.append({
             "issue_type": "unmatched_left_rows",
             "severity": "medium",
@@ -99,11 +96,12 @@ def run_join_check(
             "count": unmatched_right,
         })
 
-    target_leak_columns = []
     if target:
-        for col in right.columns:
-            if col == target or target.lower() in str(col).lower():
-                target_leak_columns.append(str(col))
+        words = set(name_words(target))
+        target_leak_columns = [
+            str(col) for col in right.columns
+            if col == target or (words and words <= set(name_words(col)))
+        ]
         if target_leak_columns:
             issues.append({
                 "issue_type": "right_table_target_leakage_risk",

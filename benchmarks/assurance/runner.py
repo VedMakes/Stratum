@@ -199,10 +199,10 @@ def run_native_baseline(bundle_dir: str | Path, output: str | Path) -> Path:
                         observations.append(captured)
                         continue
                     import pandas as pd
-                    from MLProj.statistical.logreg import LogRegModel
-                    import MLProj.base_model as base_model
+                    from stratum.ml.statistical.logreg import LogRegModel
+                    import stratum.ml.base_model as base_model
 
-                    captured["tools"] = ["MLProj.LogRegModel.cross_validate", "fold_local_resampling"]
+                    captured["tools"] = ["stratum.ml.LogRegModel.cross_validate", "fold_local_resampling"]
                     source_frame = pd.read_csv(path)
                     X = source_frame[["entity_id", "feature"]]
                     y = source_frame["target"]

@@ -46,6 +46,9 @@ Stratum_M6_Baseline_Local.md
 *.docx
 *.pdf
 
+# Local working review notes
+additional-findings.md
+
 # IDE and editor state
 .idea/
 .vscode/
@@ -112,3 +115,4 @@ ucx_log*
 tmp/
 temp/
 .cache/
+.stratum/

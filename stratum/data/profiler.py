@@ -1,42 +1,41 @@
 from __future__ import annotations
 
 import itertools
-import warnings
 
 import numpy as np
 import pandas as pd
 from scipy.stats import chi2_contingency, pointbiserialr
 
-from ..common import json_safe, load_csv
-from ..session import ensure_session, get_journal, log_event, save_artifact, set_session_goal
-from .contracts import build_data_contract
+from ..columns import is_number, state_day_first
+from ..common import json_safe, load_csv, tool
+from ..ml.policy import infer_task
+from ..session import ensure_session, find_reusable_session, get_journal, log_event, save_artifact, set_session_goal
+from ..privacy import values_withheld_reason
+from .contracts import build_data_contract, detect_datetime_columns
 
 
-def detect_datetime_columns(df: pd.DataFrame) -> list[str]:
-    candidates = df.select_dtypes(include=["object", "string"]).columns
-    datetime_cols = []
-    for col in candidates:
-        sample = df[col].dropna().head(50)
-        if sample.empty:
-            continue
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            parsed = pd.to_datetime(sample, errors="coerce")
-        if parsed.notna().mean() >= .8:
-            datetime_cols.append(str(col))
-    return datetime_cols
+def category_strength(feature: pd.Series, target: pd.Series) -> tuple[float, str]:
+    """How strongly a category column tracks the target, from 0 to 1, with its method.
 
-
-def _cramers_v(x: pd.Series, y: pd.Series) -> float:
-    table = pd.crosstab(x, y)
-    if table.empty:
-        return 0.0
-    chi2, _, _, _ = chi2_contingency(table)
-    n = table.sum().sum()
+    Both measures are corrected for the number of categories: uncorrected, any column
+    with few rows per category seems to match the target.
+    """
+    paired = pd.DataFrame({"x": feature.astype(str), "y": target})[feature.notna() & target.notna()]
+    n, groups = len(paired), paired["x"].nunique()
+    if infer_task(target) == "regression":
+        y = paired["y"].astype(float)
+        total = float(((y - y.mean()) ** 2).sum())
+        if groups < 2 or n <= groups or not total:
+            return 0.0, "correlation_ratio"
+        within = float(((y - y.groupby(paired["x"]).transform("mean")) ** 2).sum())
+        return float(np.sqrt(max(0.0, 1 - (within / (n - groups)) / (total / (n - 1))))), "correlation_ratio"
+    table = pd.crosstab(paired["x"], paired["y"].astype(str))
+    if table.empty or min(table.shape) < 2:
+        return 0.0, "cramers_v"
     r, k = table.shape
-    if n == 0 or min(r, k) <= 1:
-        return 0.0
-    return float(np.sqrt(chi2 / (n * (min(r, k) - 1))))
+    phi2 = max(0.0, chi2_contingency(table, correction=False)[0] / n - (r - 1) * (k - 1) / (n - 1))
+    room = min(r - (r - 1) ** 2 / (n - 1), k - (k - 1) ** 2 / (n - 1)) - 1
+    return (float(min(1.0, np.sqrt(phi2 / room))) if room > 0 else 0.0), "cramers_v"
 
 
 def _encoded_binary(series: pd.Series) -> pd.Series:
@@ -59,7 +58,7 @@ def profile_target_relationship(df: pd.DataFrame, target: str) -> list[dict]:
         aligned_target = paired.iloc[:, 1]
 
         try:
-            if pd.api.types.is_numeric_dtype(feature):
+            if is_number(feature):
                 clean_feature = pd.to_numeric(feature, errors="coerce")
                 valid = clean_feature.notna()
                 clean_feature = clean_feature[valid]
@@ -77,8 +76,7 @@ def profile_target_relationship(df: pd.DataFrame, target: str) -> list[dict]:
             else:
                 if feature.nunique(dropna=True) > 50:
                     continue
-                stat = _cramers_v(feature.astype(str), aligned_target.astype(str))
-                method = "cramers_v"
+                stat, method = category_strength(feature, aligned_target)
             results.append({
                 "column": str(col),
                 "method": method,
@@ -149,16 +147,22 @@ def detect_constant_and_quasi_constant(
     return results
 
 
+@tool
 def run_profile(
-    file: str, target: str | None = None, sid: str | None = None, goal: str | None = None
+    file: str, target: str | None = None, sid: str | None = None, goal: str | None = None,
+    new_session: bool = False, include_values: bool = False, day_first: list[str] | None = None,
 ) -> dict:
-    df, error = load_csv(file, target)
-    if error:
-        return error
+    if new_session and sid:
+        return {"error": "Pass either sid or new_session, not both."}
+    if day_first is not None:
+        state_day_first(file, day_first)
+    df = load_csv(file, target)
     question = goal.strip()[:1000] if goal and goal.strip() else ""
-    sid, error = ensure_session(sid, file, target or "", question)
-    if error:
-        return error
+    reused = None
+    if not sid and not new_session:
+        reused = find_reusable_session(file, target)
+        sid = reused["sid"] if reused else None
+    sid = ensure_session(sid, file, target or "", question)
     if question:
         set_session_goal(sid, question)
         prior_questions = get_journal(sid, event_type="analytical_question", limit=100)
@@ -176,7 +180,10 @@ def run_profile(
             "null_pct": round(float(series.isna().mean() * 100), 4),
             "n_unique": int(series.nunique(dropna=True)),
         }
-        if pd.api.types.is_numeric_dtype(series):
+        withheld = None if include_values else values_withheld_reason(name, series)
+        if withheld:
+            item["values_withheld"] = withheld
+        elif is_number(series):
             clean = series.dropna()
             std = float(clean.std()) if len(clean) > 1 else 0.0
             item.update({
@@ -192,8 +199,8 @@ def run_profile(
         else:
             counts = series.fillna("<null>").astype(str).value_counts().head(5)
             item["top_values"] = [{"value": value, "count": int(count)} for value, count in counts.items()]
-            if item["n_unique"] > 50:
-                item["high_cardinality"] = True
+        if not pd.api.types.is_numeric_dtype(series) and item["n_unique"] > 50:
+            item["high_cardinality"] = True
         columns.append(item)
     numeric = df.select_dtypes(include=np.number)
     correlations = []
@@ -205,17 +212,19 @@ def run_profile(
                 correlations.append({"col_a": str(a), "col_b": str(b), "r": float(value)})
         correlations.sort(key=lambda item: abs(item["r"]), reverse=True)
     contract = build_data_contract(df, target)
-    save_artifact(sid, "data_contract", file, metadata={"contract": contract})
+    contract_id = save_artifact(sid, "data_contract", file, metadata={"contract": contract})
     result = {
         "sid": sid,
+        "session_reused": reused is not None,
         "shape": [int(df.shape[0]), int(df.shape[1])],
         "memory_mb": round(float(df.memory_usage(deep=True).sum() / 1e6), 4),
         "columns": columns,
         "top_correlations": correlations[:10],
+        "notes": df.attrs["notes"],
         "datetime_columns": detect_datetime_columns(df),
         "missing_patterns": profile_missing_patterns(df),
         "quasi_constant_columns": detect_constant_and_quasi_constant(df),
-        "data_contract": contract,
+        "data_contract": {"artifact_id": contract_id, "columns": len(contract["columns"])},
     }
     if target and target in df.columns:
         result["target_relationships"] = profile_target_relationship(df, target)

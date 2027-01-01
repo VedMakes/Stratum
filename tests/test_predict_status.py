@@ -54,7 +54,7 @@ def test_status_ranks_runs_by_latest_saved_selection_objective():
 
     assert _primary_metric(f1_run) == ("f1_weighted", .8, "maximize")
     assert _primary_metric(balanced_accuracy_run) == ("balanced_accuracy", .71, "maximize")
-    assert _best_run([accuracy_run, f1_run]) is f1_run
+    assert _best_run([accuracy_run, f1_run]) is None
 
 
 def _save_model_run(tmp_path, sid, model_id, accuracy, evaluation=None):
@@ -77,6 +77,42 @@ def _save_model_run(tmp_path, sid, model_id, accuracy, evaluation=None):
     return artifact_path
 
 
+def test_best_run_requires_same_evaluation_scope():
+    from copy import deepcopy
+
+    first = {
+        "model_id": "first", "metrics": {"accuracy": .9},
+        "task": "classification", "target_col": "target",
+        "provenance": {"dataset": {"sha256": "dataset"}},
+        "split_metadata": {"train_row_fingerprint": "train", "test_row_fingerprint": "test"},
+        "training_policy": {"selection": {"metric": "accuracy", "direction": "maximize"}},
+    }
+    second = deepcopy(first)
+    second["model_id"] = "second"
+    second["metrics"]["accuracy"] = .7
+    assert _best_run([first, second]) is first
+    second["split_metadata"]["test_row_fingerprint"] = "future-test"
+    assert _best_run([first, second]) is None
+
+
+def test_ranking_normalizes_old_directions_and_withholds_invalid_scores():
+    from stratum.tools.tool_compare import _primary
+
+    for resolve in (_primary, _primary_metric):
+        run = {
+            "metrics": {"f1_macro": .7}, "task": "classification",
+            "training_policy": {"selection": {"metric": "f1_macro", "direction": "2"}},
+        }
+        assert resolve(run) == ("f1_macro", .7, "maximize")
+        run["training_policy"]["selection"]["direction"] = "unknown"
+        assert resolve(run)[1] is None
+        run["training_policy"]["selection"]["direction"] = "maximize"
+        for value in (None, "invalid", True, float("nan"), float("inf"), -float("inf")):
+            run["metrics"]["f1_macro"] = value
+            assert resolve(run)[1] is None
+            assert _best_run([run]) is None
+
+
 def test_predict_scores_rows_and_writes_output(tmp_path):
     sid = create_session(str(tmp_path / "train.csv"), "target")
     _save_model_run(tmp_path, sid, "run_predict", .8)
@@ -90,7 +126,7 @@ def test_predict_scores_rows_and_writes_output(tmp_path):
     assert result["class_distribution"] == {"1": 2, "0": 1}
     assert result["high_confidence_positives"] == 1
     assert result["predictions"][1] == {
-        "row_index": 1, "prediction": 1, "confidence": .91
+        "row_index": 1, "prediction": 1, "confidence": .91, "positive_probability": .91
     }
     assert output.exists()
     written = pd.read_csv(output)
@@ -115,7 +151,7 @@ def test_predict_refuses_artifact_checksum_mismatch_before_deserialization(tmp_p
     data = tmp_path / "new.csv"
     pd.DataFrame({"score": [.2]}).to_csv(data, index=False)
     monkeypatch.setattr(
-        "stratum.tools.tool_predict.joblib.load",
+        "stratum.tools.eval_common.joblib.load",
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not deserialize")),
     )
 
@@ -167,15 +203,24 @@ def test_status_summarises_session_by_sid_or_file(tmp_path):
     by_file = run_status(file=str(dataset))
 
     assert by_file["sid"] == sid
-    assert by_sid["best_model"] == "best"
-    assert by_sid["current_metric"] == "accuracy"
+    assert by_sid["best_model"] is None
+    assert by_sid["current_metric"] is None
     assert by_sid["runs"][-1]["split_strategy"] == "group"
-    assert by_sid["current_score"] == .84
-    assert round(by_sid["improvement"], 2) == .13
+    assert by_sid["current_score"] is None
+    assert by_sid["improvement"] is None
+    assert len(by_sid["comparison_groups"]) == 2
     assert by_sid["engineered_features"] == [
         "support_tickets_per_month", "days_since_last_login"
     ]
     assert by_sid["resolved_flags"][0]["user_comment"] == "recorded at signup"
+
+
+def test_status_missing_session_explains_how_to_start(tmp_path):
+    result = run_status(file=str(tmp_path / "new.csv"))
+
+    assert "Session not found" in result["error"]
+    assert "stratum_profile" in result["next_step"]
+    assert "does not create sessions" in result["next_step"]
 
 
 def test_status_uses_training_evaluation_baseline_for_single_run(tmp_path):
@@ -195,3 +240,10 @@ def test_status_uses_training_evaluation_baseline_for_single_run(tmp_path):
     report = run_report(sid=sid)
     assert report["baseline_score"] == .57
     assert report["baseline_source"] == "evaluation_baseline"
+
+
+def test_primary_metric_of_an_old_regression_run_keeps_its_own_direction():
+    from stratum.scoring import primary_metric
+
+    assert primary_metric({"task": "regression", "metrics": {"r2": .8}}) == ("r2", .8, "maximize")
+    assert primary_metric({"task": "regression", "metrics": {"r2": .8, "mae": 2}}) == ("mae", 2.0, "minimize")

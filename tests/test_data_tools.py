@@ -17,6 +17,29 @@ def test_profile(binary_csv):
     assert result["target_relationships"][0]["column"] in {"leak", "segment"}
 
 
+def test_profile_detects_delimiter_in_quoted_semicolon_csv(tmp_path):
+    path = tmp_path / "customers.csv"
+    pd.DataFrame({
+        "company": ["Alpha, Inc.", "Beta; Group", "Gamma \"Labs\""],
+        "target": [0, 1, 0],
+    }).to_csv(path, sep=";", index=False)
+
+    result = run_profile(str(path), target="target")
+
+    assert result["shape"] == [3, 2]
+    assert [column["name"] for column in result["columns"]] == ["company", "target"]
+
+
+def test_profile_accepts_single_column_csv_without_delimiter(tmp_path):
+    path = tmp_path / "target.csv"
+    pd.DataFrame({"target": [0, 1, 0]}).to_csv(path, index=False)
+
+    result = run_profile(str(path), target="target")
+
+    assert result["shape"] == [3, 1]
+    assert [column["name"] for column in result["columns"]] == ["target"]
+
+
 def test_profile_detects_datetime_missing_groups_and_quasi_constants(tmp_path):
     rows = 100
     df = pd.DataFrame({
@@ -106,17 +129,16 @@ def test_predefined_split_rejects_duplicate_rows_across_partitions(tmp_path):
 
 
 def test_repeated_splits_keep_prior_artifacts_usable(binary_csv):
-    from stratum.tools.tool_train import _load_saved_split
+    from stratum.tools.split_common import _load_saved_split
 
     first = run_split(str(binary_csv), "target", mode="stratified", seed=1)
     second = run_split(str(binary_csv), "target", mode="stratified", seed=2)
 
     assert first["train_path"] != second["train_path"]
     assert first["test_path"] != second["test_path"]
-    train_df, test_df, manifest, error = _load_saved_split(
+    train_df, test_df, manifest = _load_saved_split(
         str(binary_csv), "target", first["sid"], first["split_id"]
     )
-    assert error is None
     assert len(train_df) == manifest["train_rows"]
     assert len(test_df) == manifest["test_rows"]
 

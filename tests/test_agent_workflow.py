@@ -4,12 +4,15 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.base import BaseEstimator, ClassifierMixin
 
 from stratum.mcp_server import dispatch_tool
 from stratum.tools import tool_train
 
 
-class WorkflowPredictor:
+class WorkflowPredictor(ClassifierMixin, BaseEstimator):
+    classes_ = np.array([0, 1])
+
     def predict(self, X):
         return (X["signal"].to_numpy() >= 30).astype(int)
 
@@ -27,7 +30,7 @@ class WorkflowResult:
     def predict(self, X):
         return WorkflowPredictor().predict(X)
 
-    def evaluate(self, X, y):
+    def evaluate(self, X, y, positive_label=None):
         return {"accuracy": float(np.mean(self.predict(X) == np.asarray(y)))}
 
     def get_feature_importance(self, X, y):
@@ -80,7 +83,7 @@ def test_agent_workflow_and_direct_guardrail_bypasses(tmp_path, monkeypatch):
     monkeypatch.setattr(
         tool_train, "core_train",
         lambda: lambda *args, **kwargs: (_ for _ in ()).throw(
-            AssertionError("guarded training must not reach MLProj")
+            AssertionError("guarded training must not reach the model library")
         ),
     )
 
@@ -123,6 +126,7 @@ def test_agent_workflow_and_direct_guardrail_bypasses(tmp_path, monkeypatch):
     trained = call("stratum_train", {
         "file": str(data_path), "target": "outcome", "sid": sid,
         "split_id": split["split_id"],
+        "audit_mode": "exploratory",
     })
     assert "error" not in trained
     assert trained["tracking"]["status"] in {"executed", "not_installed"}

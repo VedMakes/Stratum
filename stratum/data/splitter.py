@@ -7,7 +7,8 @@ from pathlib import Path
 import pandas as pd
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
-from ..common import json_safe, load_csv
+from ..columns import labeled_rows, parse_times
+from ..common import json_safe, tool
 from ..session import ensure_session, save_artifact
 from .profiler import detect_datetime_columns
 
@@ -58,6 +59,7 @@ def _warn_on_missing_classes(
     return warnings
 
 
+@tool
 def run_split(
     file: str,
     target: str,
@@ -72,9 +74,7 @@ def run_split(
     test_value: str = "test",
     gap_rows: int = 0,
 ) -> dict:
-    df, error = load_csv(file, target)
-    if error:
-        return error
+    df, warnings = labeled_rows(file, target)
     if mode not in SPLIT_MODES:
         return {"error": f"mode must be one of: {', '.join(sorted(SPLIT_MODES))}"}
     if mode != "predefined" and not 0 < test_size < 1:
@@ -84,11 +84,8 @@ def run_split(
     if not isinstance(gap_rows, int) or gap_rows < 0:
         return {"error": "gap_rows must be a non-negative integer"}
 
-    sid, error = ensure_session(sid, file, target)
-    if error:
-        return error
+    sid = ensure_session(sid, file, target)
 
-    warnings = []
     parameters = {}
     if mode != "predefined":
         parameters["test_size"] = test_size
@@ -99,7 +96,7 @@ def run_split(
     if mode == "temporal":
         if not time_col or time_col not in df:
             return {"error": "temporal mode requires a valid time_col"}
-        parsed = pd.to_datetime(df[time_col], errors="coerce")
+        parsed = parse_times(df[time_col])
         parse_failures = parsed.isna() & df[time_col].notna()
         if parse_failures.any():
             return {"error": f"Column '{time_col}' contains {int(parse_failures.sum())} unparseable values"}
@@ -116,7 +113,7 @@ def run_split(
         train, test = ordered.iloc[:train_end].copy(), ordered.iloc[split_idx:].copy()
         if gap_rows:
             warnings.append(f"Excluded {gap_rows} row(s) between train and test as a temporal gap.")
-        if pd.to_datetime(test[time_col]).min() == pd.to_datetime(train[time_col]).max():
+        if parsed[test.index].min() == parsed[train.index].max():
             warnings.append("Time column has ties at the split boundary.")
         parameters.update({"time_col": time_col, "gap_rows": gap_rows})
     elif mode == "group":
@@ -182,14 +179,7 @@ def run_split(
         )
         parameters["stratify"] = stratify is not None
         if mode == "stratified":
-            datetime_cols = [
-                str(col) for col in df.columns
-                if col != target and pd.api.types.is_datetime64_any_dtype(df[col])
-            ]
-            datetime_cols.extend(
-                col for col in detect_datetime_columns(df)
-                if col != target and col not in datetime_cols
-            )
+            datetime_cols = [col for col in detect_datetime_columns(df) if col != target]
             if datetime_cols:
                 warnings.append(f"Datetime column '{datetime_cols[0]}' found. Consider mode='temporal'.")
 

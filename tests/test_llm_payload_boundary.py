@@ -70,7 +70,6 @@ def test_provider_sdk_wire_body_excludes_sensitive_dataset_values(
     tmp_path, monkeypatch, provider, operation
 ):
     pytest.importorskip(provider)
-    async_call = operation == "explain"
     response_text = "[]" if operation == "engineer" else "ok"
     server, thread, captured = _provider_server(provider, response_text)
     base_url = f"http://127.0.0.1:{server.server_port}"
@@ -100,7 +99,7 @@ def test_provider_sdk_wire_body_excludes_sensitive_dataset_values(
             )
             assert result["features"] == []
         else:
-            monkeypatch.setattr(tool_explain, "get_run", lambda model_id: {
+            monkeypatch.setattr(tool_explain, "find_run", lambda model_id, sid=None: {
                 "sid": "sid-test", "model_name": "random_forest", "task": "classification",
                 "metrics": {"accuracy": 0.8}, "best_params": {},
                 "top_features": [{"name": "email", "importance": 0.5}],
@@ -135,6 +134,8 @@ def test_provider_sdk_wire_body_excludes_sensitive_dataset_values(
     if provider == "openai":
         assert request["headers"]["authorization"] == "Bearer test-provider-key"
     else:
-        assert request["headers"]["x-api-key"] == "test-provider-key"
+        # Anthropic SDK 2 sends the key as a bearer token; earlier versions use x-api-key.
+        headers = request["headers"]
+        assert "test-provider-key" in (headers.get("x-api-key"), headers.get("authorization", "").removeprefix("Bearer "))
     if operation == "engineer":
         assert "class_0" in body and "class_1" in body

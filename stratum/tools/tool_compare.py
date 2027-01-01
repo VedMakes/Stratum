@@ -2,28 +2,10 @@ from __future__ import annotations
 
 from numbers import Real
 
-from ..session import get_artifacts, get_run
-
-
-def _primary(run: dict) -> tuple[str, float, str]:
-    metrics = run["metrics"]
-    selection = (run.get("training_policy") or {}).get("selection") or {}
-    selected = selection.get("metric")
-    selected_key = {"f1": "f1_weighted"}.get(selected, selected)
-    if selected_key in metrics:
-        return (
-            selected_key,
-            float(metrics[selected_key]),
-            selection.get("direction") or run.get("metric_direction") or "maximize",
-        )
-    if run["task"] == "regression":
-        name = "rmse" if "rmse" in metrics else next(iter(metrics))
-        return name, float(metrics[name]), "minimize"
-    for name in ("f1_weighted", "roc_auc", "accuracy"):
-        if name in metrics:
-            return name, float(metrics[name]), "maximize"
-    name = next(iter(metrics))
-    return name, float(metrics[name]), "maximize"
+from ..session import get_artifacts
+from ..scoring import primary_metric as _primary
+from ..common import tool
+from .eval_common import find_run, trained_positive_label
 
 
 def _comparability(a: dict, b: dict, metric_a: str, metric_b: str,
@@ -37,28 +19,31 @@ def _comparability(a: dict, b: dict, metric_a: str, metric_b: str,
     split_b = b.get("split_metadata") or provenance_b.get("split") or {}
     test_a = split_a.get("test_row_fingerprint")
     test_b = split_b.get("test_row_fingerprint")
+    train_a = split_a.get("train_row_fingerprint")
+    train_b = split_b.get("train_row_fingerprint")
     checks = {
         "same_dataset": bool(data_a and data_b and data_a == data_b),
         "same_target": bool(target_a and target_b and target_a == target_b),
         "same_holdout": bool(test_a and test_b and test_a == test_b),
+        "same_training_partition": bool(train_a and train_b and train_a == train_b),
         "same_task": bool(a.get("task") and b.get("task") and a["task"] == b["task"]),
-        "same_primary_metric": metric_a == metric_b and direction_a == direction_b,
+        "same_primary_metric": (metric_a, direction_a, trained_positive_label(a)) == (
+            metric_b, direction_b, trained_positive_label(b)
+        ),
     }
     reasons = [name for name, matches in checks.items() if not matches]
     return {**checks, "comparable": not reasons, "reasons": reasons}
 
 
+@tool
 def run_compare(model_id_a: str, model_id_b: str, sid: str | None = None) -> dict:
-    a, b = get_run(model_id_a), get_run(model_id_b)
-    if not a:
-        return {"error": f"Model '{model_id_a}' not found. Run stratum_train first."}
-    if not b:
-        return {"error": f"Model '{model_id_b}' not found. Run stratum_train first."}
-    if sid and (a["sid"] != sid or b["sid"] != sid):
-        return {"error": "Both models must belong to the supplied session."}
+    a, b = find_run(model_id_a, sid), find_run(model_id_b, sid)
     metric_a, value_a, direction_a = _primary(a)
     metric_b, value_b, direction_b = _primary(b)
     comparability = _comparability(a, b, metric_a, metric_b, direction_a, direction_b)
+    if value_a is None or value_b is None:
+        comparability["comparable"] = False
+        comparability["reasons"].append("selected_metric_unavailable")
     common_metrics = set(a["metrics"]) & set(b["metrics"])
     descriptive_deltas = {
         name: float(b["metrics"][name]) - float(a["metrics"][name])
@@ -114,7 +99,7 @@ def run_compare(model_id_a: str, model_id_b: str, sid: str | None = None) -> dic
         "metric_values": {"a": {"metric": metric_a, "value": value_a},
                           "b": {"metric": metric_b, "value": value_b}},
         "comparability": comparability,
-        "feature_rank_changes": sorted(changes, key=lambda x: abs(x["delta"]), reverse=True),
+        "feature_rank_changes": sorted(changes, key=lambda x: (-abs(x["delta"]), x["feature"])),
         "param_differences": params, "narrative": narrative,
         "tradeoffs": {
             "a": tradeoff(a, model_id_a),
